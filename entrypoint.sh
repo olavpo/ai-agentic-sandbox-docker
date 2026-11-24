@@ -171,7 +171,7 @@ Examples:
 
 Two host-visible ports are auto-published per session (`$SANDBOX_HOST_PORT` and `$SANDBOX_HOST_PORT_2`). If you need a third, ask the user to start the sandbox with extra `-p` flags: `agent-sandbox start -p 5173:5173`.
 
-**Running a DHIS2 app for the user**: the dev server with hot reload (`d2 app:scripts start` / `yarn start`) is the default way to serve an app, both while developing and for manual testing — bind it to `$SANDBOX_HOST_PORT`. Installing the built zip (`POST /api/apps`) is a *verification* step for reviews/releases, not the serving mechanism. Mechanics live in the `dhis2-app-development` and `dhis2-app-review` skills.
+**Running a DHIS2 app for the user**: the dev server with hot reload (`d2 app:scripts start` / `yarn start`) is the default way to serve an app, both while developing and for manual testing — bind it to `$SANDBOX_HOST_PORT`. Installing the built zip (`POST /api/apps`) is a *verification* step for reviews/releases, not the serving mechanism. Mechanics live in the `dhis2-apps` and `dhis2-app-review` skills.
 
 A dev server on `$SANDBOX_HOST_PORT` is a cross-origin client of the DHIS2 instance, and `--proxy` only rewrites CORS headers the instance already sends. Until the dev origin is allowlisted, the app shell's login fails silently: `POST /api/auth/login` answers an empty 200 with no session cookie. Allowlist both host ports on the instance first:
 
