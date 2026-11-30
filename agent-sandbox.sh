@@ -29,6 +29,9 @@ Commands:
                          sandbox until its next restart. No argument: show the
                          current state.
   reset-config           Wipe all agent config volumes (auth, settings, skills)
+  export-sessions        Copy Claude Code sessions from the shared volume to
+                         the host export directory (SANDBOX_SESSIONS_DIR,
+                         default ~/.agent-sessions/sandbox). Never overwrites.
   list                   List running sandboxes
   build                  Rebuild the sandbox image
   extend <dockerfile>    Build a custom image extending the base sandbox
@@ -351,6 +354,7 @@ cmd_start() {
     # sandbox until it restarts. Not covered: submodules' own git dirs under
     # .git/modules, and worktrees (`.git` is a file; their git dir lives
     # outside the mount, so git does not work in the sandbox anyway).
+    local sessions_active=""
     local git_meta_protected=""
     if $protect_git_meta && [[ -d "$project_dir/.git" ]]; then
         mkdir -p "$project_dir/.git/hooks"
@@ -369,7 +373,35 @@ cmd_start() {
         # so the auth/state persists across sandbox restarts even though it's
         # only mounted in sessions that need it.
         case "$agent_choice" in
-            claude|all) volumes+=(-v "${VOLUME_PREFIX}-claude:/home/agent/.claude") ;;
+            claude|all)
+                volumes+=(-v "${VOLUME_PREFIX}-claude:/home/agent/.claude")
+                # Per-project background-session state over the shared
+                # volume; see prepare_claude_bg_volumes.
+                prepare_claude_bg_volumes "$project_dir"
+                volumes+=(-v "$(claude_bg_volume "$project_dir" jobs):/home/agent/.claude/jobs")
+                volumes+=(-v "$(claude_bg_volume "$project_dir" daemon):/home/agent/.claude/daemon")
+                ;;
+        esac
+
+        # --- Claude Code session export ---
+        # Bind-mount one host directory over ~/.claude/projects (the session
+        # transcripts), on top of the shared config volume, so host tools such
+        # as agentsview can read sandbox sessions. Only the transcripts leave
+        # the volume; credentials, settings and skills stay in it. One
+        # directory for all sandboxes, matching the shared volume: each project
+        # already gets its own subdirectory, named after its full path.
+        # Active only when the host directory exists, like the lessons dir.
+        # A directory mount survives what broke the CLAUDE.md file mount
+        # (replacement by rename), as long as nothing removes `projects` itself.
+        case "$agent_choice" in
+            claude|all)
+                local sessions_dir
+                sessions_dir="$(sessions_export_dir)"
+                if [[ -d "$sessions_dir" ]]; then
+                    volumes+=(-v "$sessions_dir:/home/agent/.claude/projects")
+                    sessions_active="$sessions_dir"
+                fi
+                ;;
         esac
         case "$agent_choice" in
             copilot|all) volumes+=(-v "${VOLUME_PREFIX}-copilot:/home/agent/.copilot") ;;
@@ -582,6 +614,10 @@ cmd_start() {
     [[ -n "$adb_active" ]] && echo "  Android adb: $adb_active"
     echo "  Hostname: $sandbox_hostname"
     [[ -n "$lessons_active" ]] && echo "  Lessons: $lessons_active -> /mnt/lessons (read-write)"
+    [[ -n "$sessions_active" ]] && echo "  Claude sessions: $sessions_active -> ~/.claude/projects (read-write)"
+    case "$agent_choice" in
+        claude|all) echo "  Claude background sessions: per project (~/.claude/jobs and ~/.claude/daemon)" ;;
+    esac
     if [[ -n "$git_meta_protected" ]]; then
         echo "  Git metadata: .git/config and .git/hooks read-only (--writable-git-meta to allow writes)"
     fi
@@ -632,7 +668,9 @@ cmd_start() {
         *)          check_bin="claude" ;;
     esac
     echo -n "Installing agent ($agent_choice)..."
-    local max_wait=300
+    # The Claude Code binary is about 385 MB; on a 1 MB/s link the download
+    # alone takes over 6 minutes.
+    local max_wait=900
     local waited=0
     local installed=false
     while [[ $waited -lt $max_wait ]]; do
@@ -824,12 +862,101 @@ cmd_sudo() {
     fi
 }
 
+# --- Per-project background-session state ---
+# ~/.claude is one volume shared by every sandbox. Claude Code keeps its
+# background-session list (jobs/) and its daemon's worker roster (daemon/) in
+# it, so every sandbox listed every project's background sessions, and those
+# from other projects failed because their folder is not mounted there. Each
+# project gets its own volume over those two folders instead.
+# Still shared: daemon.lock and the other top-level daemon.* files. They are
+# single files that Claude Code replaces by rename, which a file mount does
+# not survive, and Claude Code has no setting to move them.
+claude_bg_volume() { # <project_dir> <jobs|daemon>
+    local slug hash
+    slug=$(basename "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+        | LC_ALL=C sed -E 's/[^a-z0-9_.-]+/-/g; s/-+/-/g; s/^[-.]+//; s/[-.]+$//')
+    hash=$(printf '%s' "$1" | shasum -a 256 | cut -c1-8)
+    printf '%s' "${VOLUME_PREFIX}-claude-$2-${slug}-${hash}"
+}
+
+# Create the project's jobs/ and daemon/ volumes on first use. Copies the
+# project's existing jobs from the shared volume (matched on the job's cwd),
+# so open background sessions survive the switch. The shared volume is
+# mounted read-only and left as it is.
+prepare_claude_bg_volumes() { # <project_dir>
+    local project_dir="$1" jobs_vol daemon_vol uid
+    jobs_vol=$(claude_bg_volume "$project_dir" jobs)
+    daemon_vol=$(claude_bg_volume "$project_dir" daemon)
+    if docker volume inspect "$jobs_vol" &>/dev/null \
+        && docker volume inspect "$daemon_vol" &>/dev/null; then
+        return 0
+    fi
+    for vol in "$jobs_vol" "$daemon_vol"; do
+        docker volume create --label agentic-sandbox-claude-bg=true \
+            --label "agentic-sandbox-project=$project_dir" "$vol" >/dev/null
+    done
+    uid=$(docker run --rm --network none --entrypoint id "$IMAGE_NAME" -u "$AGENT_USER")
+    # New volumes mounted below another volume start out owned by root; the
+    # chown makes them writable for the agent.
+    docker run --rm --network none --user 0 --entrypoint bash \
+        -e "PROJECT_DIR=$project_dir" -e "AGENT_UID=$uid" \
+        -v "${VOLUME_PREFIX}-claude:/src:ro" \
+        -v "$jobs_vol:/jobs" -v "$daemon_vol:/daemon" \
+        "$IMAGE_NAME" -c '
+            n=0
+            for d in /src/jobs/*/; do
+                [[ -f "$d/state.json" ]] || continue
+                [[ "$(jq -r ".cwd // empty" "$d/state.json" 2>/dev/null)" == "$PROJECT_DIR" ]] || continue
+                cp -a "$d" /jobs/ && n=$((n + 1))
+            done
+            chown -R "$AGENT_UID:$AGENT_UID" /jobs /daemon
+            echo "Background-session volumes created; copied $n existing job(s) for this project."
+        '
+}
+
+# Host directory that receives sandbox Claude Code sessions.
+sessions_export_dir() {
+    printf '%s' "${SANDBOX_SESSIONS_DIR:-$HOME/.agent-sessions/sandbox}"
+}
+
+# One-off (repeatable) copy of the sessions already in the shared claude volume
+# to the host export directory. Needed once: the bind mount hides whatever the
+# volume holds under ~/.claude/projects. Never overwrites a file on the host.
+cmd_export_sessions() {
+    local dest
+    dest="$(sessions_export_dir)"
+    if [[ "$dest" != /* ]]; then
+        echo "SANDBOX_SESSIONS_DIR must be an absolute path (got: $dest)" >&2
+        exit 1
+    fi
+    if ! docker volume inspect "${VOLUME_PREFIX}-claude" &>/dev/null; then
+        echo "Volume ${VOLUME_PREFIX}-claude does not exist; nothing to export."
+        return
+    fi
+    mkdir -p "$dest"
+    echo "Copying sessions from ${VOLUME_PREFIX}-claude to $dest ..."
+    # No network, volume read-only, the image's entrypoint (firewall) skipped.
+    # --update=none: keep the host copy when both exist.
+    docker run --rm --network none --user "$AGENT_USER" --entrypoint bash \
+        -v "${VOLUME_PREFIX}-claude:/src:ro" \
+        -v "$dest:/dst" \
+        "$IMAGE_NAME" -c '
+            if [[ ! -d /src/projects ]]; then echo "No sessions in the volume."; exit 0; fi
+            cp -a --update=none /src/projects/. /dst/
+            echo "Project folders on the host: $(find /dst -mindepth 1 -maxdepth 1 -type d | wc -l)"
+        '
+    echo "Done. Sandboxes created from now on write sessions to $dest."
+    echo "Existing sandboxes keep their old mounts: remove and start them again"
+    echo "(agent-sandbox remove <container>; sbx) to switch them over."
+}
+
 cmd_reset_config() {
     echo "This will delete all agent config volumes:"
     echo "  - ${VOLUME_PREFIX}-claude   (Claude Code auth, settings, skills)"
     echo "  - ${VOLUME_PREFIX}-copilot  (Copilot config)"
     echo "  - ${VOLUME_PREFIX}-vibe     (Vibe config)"
     echo "  - ${VOLUME_PREFIX}-gh       (GitHub CLI auth)"
+    echo "  - ${VOLUME_PREFIX}-claude-{jobs,daemon}-*  (per-project background sessions)"
     echo ""
     echo "Any running sandboxes will be stopped first."
     read -rp "Continue? [y/N] " confirm
@@ -851,6 +978,13 @@ cmd_reset_config() {
             && echo "  Removed ${VOLUME_PREFIX}-${vol}" \
             || echo "  ${VOLUME_PREFIX}-${vol} (not present)"
     done
+    local bg_vols
+    bg_vols=$(docker volume ls -q --filter "label=agentic-sandbox-claude-bg=true")
+    if [[ -n "$bg_vols" ]]; then
+        # shellcheck disable=SC2086
+        docker volume rm $bg_vols >/dev/null \
+            && echo "  Removed $(wc -w <<<"$bg_vols" | tr -d ' ') per-project background-session volume(s)"
+    fi
     echo "Done."
 }
 
@@ -1080,6 +1214,7 @@ main() {
         remove|rm)   shift; cmd_remove "$@" ;;
         sudo)        shift; cmd_sudo "$@" ;;
         reset-config) shift; cmd_reset_config "$@" ;;
+        export-sessions) shift; cmd_export_sessions "$@" ;;
         list)        shift; cmd_list "$@" ;;
         build)       shift; cmd_build "$@" ;;
         extend)      shift; cmd_extend "$@" ;;

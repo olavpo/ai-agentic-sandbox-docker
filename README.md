@@ -22,6 +22,7 @@ This repo currently uses the **Docker setup at the root** as the active path. A 
 - HTTPS-only git access (SSH disabled for security)
 - The project's `.git/config` and `.git/hooks` mounted read-only, so an agent cannot plant code that git runs on the host
 - Pre-published host port (`SANDBOX_HOST_PORT`) for agent-started servers the user wants to open in their browser
+- Optional session export: sandbox Claude Code transcripts mounted to one host directory, for host tools such as agentsview (see "Session export")
 - Joinable to user-defined Docker networks for reaching dev containers (DHIS2, etc.) by name
 - Optional DHIS2 instance broker integration: agents can create/reset/delete disposable `agent-*` DHIS2 test instances through a token-scoped HTTP API on the host (see "DHIS2 test instances")
 - Optional Android emulator testing: agents drive an emulator on the host through its adb server — install APKs, take screenshots, tap/swipe/type (see `android-testing.md`)
@@ -322,6 +323,58 @@ agent-sandbox sync-skills pull         # pull container skills back to host
 
 After starting a new sandbox, run `agent-sandbox sync-skills push` to populate it.
 
+## Session export
+
+Sandbox Claude Code sessions live in the shared `agentic-sandbox-claude` volume, inside the Docker VM, where host tools cannot read them. Session export bind-mounts one host directory over `~/.claude/projects` in every Claude sandbox. Only the session transcripts leave the volume. Credentials, settings and skills stay in it.
+
+Use it to search or archive sandbox sessions on the host, for example with [agentsview](https://github.com/kenn-io/agentsview).
+
+### Turn it on
+
+> **Warning:** a new mount hides the sessions already in the volume. Run the export command before you start any sandbox with export turned on.
+
+1. Copy the existing sessions to the host. This also creates the export directory, which turns the mount on:
+
+   ```bash
+   agent-sandbox export-sessions
+   ```
+
+2. Remove and start each existing sandbox again. A container keeps the mounts it was created with:
+
+   ```bash
+   agent-sandbox remove <container>
+   cd <project> && sbx
+   ```
+
+The export directory is `~/.agent-sessions/sandbox`. Set `SANDBOX_SESSIONS_DIR` (absolute path) in `.env` to use another one. The mount is active only when the directory exists. Delete the directory to turn export off.
+
+`export-sessions` never overwrites a file on the host, so you can run it again at any time.
+
+The project is mounted at its host path, so each project's session folder has the same name in the sandbox and on the host.
+
+### Read the sessions with agentsview
+
+Run agentsview on the host, not in a sandbox. Add the export directory to `~/.agentsview/config.toml`:
+
+```toml
+disable_update_check = true
+
+[agents.claude]
+dirs = ["~/.claude/projects", "~/.agent-sessions/sandbox"]
+```
+
+A non-empty `dirs` list replaces the default, so keep `~/.claude/projects` in it. Cowork sessions are read from their default macOS location without extra configuration.
+
+## Background sessions
+
+Claude Code keeps its list of background sessions in `~/.claude/jobs` and its daemon state in `~/.claude/daemon`. Each project gets its own volume for these two folders, so a sandbox only lists the background sessions of its own project. The volumes are named `agentic-sandbox-claude-jobs-<project>-<hash>` and `agentic-sandbox-claude-daemon-<project>-<hash>`.
+
+When the volumes are created, the sandbox copies the project's existing background sessions from the shared volume into them. The shared volume is not changed. A container keeps the mounts it was created with: remove and start existing sandboxes again to switch them over.
+
+`daemon.lock` and the other `~/.claude/daemon.*` files stay shared by all sandboxes. Claude Code replaces them by rename, which a file mount does not survive. If two sandboxes run at the same time, their daemons use the same lock file.
+
+`agent-sandbox reset-config` also deletes these volumes.
+
 ## Language Extensions
 
 ```bash
@@ -400,6 +453,7 @@ These are properties of the design rather than bugs; know them when deciding wha
 - **The allowlist is by IP address, not hostname.** `init-firewall.sh` resolves each allowed domain once (and every 300 s) and allows the resulting IPs. Several allowed hosts sit on shared infrastructure — CloudFront (`releases.dhis2.org`, `docs.dhis2.org`), Google (`dl.google.com`, `maven.google.com`, `proxy.golang.org`, `sum.golang.org`, and `storage.googleapis.com`, which the Go proxy redirects to and which serves every Google Cloud Storage bucket, so a signed upload URL is an open exfiltration path), `sentry.io`, and GitHub's web, API and git ranges (which serve every repo, gist and account on `github.com`, so an agent holding any token can push data to a repo of its choosing). Anything else served from the same IPs is reachable too, so a determined agent can still reach attacker-controlled content or exfiltrate data through those providers. The firewall stops accidental and casual egress and makes injected-prompt exfiltration much harder; it is not an airtight data boundary. Closing that gap would need an HTTPS proxy that filters on SNI/hostname.
 - **No Docker access, on purpose.** Mounting the Docker socket would hand the agent root on the Docker VM and the ability to start containers outside the egress firewall (including `docker build` steps, whose `RUN`s get unfiltered network). Build and test images on the host; for a DHIS2 instance, use the broker.
 - **DNS lookups are forwarded upstream.** DNS is pinned to the container's own resolver, but that resolver is recursive, so data can still leave encoded in lookups of an attacker's domain (see "Networking and host-visible ports").
+- **Session export gives the agent a writable host directory.** With session export on, every Claude sandbox can write to `~/.agent-sessions/sandbox`, and host tools such as agentsview parse those files. A hostile agent could plant files crafted to attack such a tool, or fill the disk. Nothing in that directory is executed by the sandbox setup itself. Delete the directory to turn export off.
 - **Config volumes are shared across sandboxes.** Every claude sandbox mounts the same `agentic-sandbox-claude` volume at `~/.claude` — that is what makes "log in once" work. It also means an agent in one project can change what agents in every other project run: `settings.json` (including hooks, which execute commands), `CLAUDE.md`, installed skills and plugins, and the stored OAuth credentials. A prompt injection picked up in one repo can therefore persist into the others. The entrypoint rewrites only its own marked block of `CLAUDE.md` on each boot; nothing resets the rest. If a sandbox may have been exposed to hostile content, inspect `settings.json` and `skills/` in the volume, or run `agent-sandbox reset-config` and log in again. The same applies to the `gh`, `copilot` and `vibe` volumes.
 
 ### Read-only base image
