@@ -324,7 +324,7 @@ esac
 
 # --- Claude Code plugins ---
 # Install marketplace plugins natively in the container (skills come from the
-# plugin, namespaced e.g. superpowers:brainstorming, and auto-update) rather
+# plugin, namespaced e.g. <plugin>:<skill>, and auto-update) rather
 # than syncing the host's materialized skill copies. The marketplace is a
 # public GitHub repo (GitHub is allowlisted in the firewall), so this works
 # from inside the sandbox. Both commands are idempotent, so it's safe to run
@@ -332,12 +332,12 @@ esac
 #
 # SANDBOX_CLAUDE_PLUGINS is a space-separated list of plugin@marketplace ids;
 # SANDBOX_CLAUDE_MARKETPLACES is the matching list of marketplace sources to
-# register first. Defaults install the superpowers skill set. Set either to
-# an empty string to skip.
+# register first. No plugins are installed by default; set
+# SANDBOX_CLAUDE_PLUGINS to install some.
 if [[ "$AGENT_CHOICE" == "claude" || "$AGENT_CHOICE" == "all" ]] \
         && command -v claude &>/dev/null; then
     marketplaces="${SANDBOX_CLAUDE_MARKETPLACES-anthropics/claude-plugins-official}"
-    plugins="${SANDBOX_CLAUDE_PLUGINS-superpowers@claude-plugins-official}"
+    plugins="${SANDBOX_CLAUDE_PLUGINS-}"
     for mkt in $marketplaces; do
         claude plugin marketplace add "$mkt" 2>/dev/null \
             || echo "[entrypoint] note: marketplace add '$mkt' failed (already added, or offline)"

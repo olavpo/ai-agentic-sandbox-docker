@@ -1125,7 +1125,7 @@ cmd_sync_skills() {
 # other repos (dhis2-instances, dhis2-android-testing).
 #
 # Real (non-symlink) directories are NOT synced. On the host these are
-# plugin-materialized skills (e.g. the superpowers set) or strays; sandboxes
+# plugin-materialized skills or strays; sandboxes
 # get plugin skills natively instead — the entrypoint installs the same
 # plugins via `claude plugin install` from the marketplace — so copying the
 # materialized dirs would just duplicate them. See entrypoint.sh.

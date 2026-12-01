@@ -18,7 +18,7 @@ This repo currently uses the **Docker setup at the root** as the active path. A 
 - Multiple AI providers: Anthropic, OpenAI, Mistral, GitHub
 - Non-root `agent` user with no general sudo by default, so the agent cannot remove its own firewall; `--allow-sudo` opts a sandbox in, and `agent-sandbox sudo <container> on` grants it to a running one until restart
 - Named Docker volumes for persistent, isolated agent config
-- Bidirectional skill sync between host and container (`sync-skills`) — pushes only *symlinked* skills (skills you have enabled by symlinking them into `~/.claude/skills`); marketplace plugins like superpowers are installed natively in the container instead (see "Claude plugins")
+- Bidirectional skill sync between host and container (`sync-skills`) — pushes only *symlinked* skills (skills you have enabled by symlinking them into `~/.claude/skills`); marketplace plugins named in `SANDBOX_CLAUDE_PLUGINS` are installed natively in the container instead (see "Claude plugins")
 - HTTPS-only git access (SSH disabled for security)
 - The project's `.git/config` and `.git/hooks` mounted read-only, so an agent cannot plant code that git runs on the host
 - Pre-published host port (`SANDBOX_HOST_PORT`) for agent-started servers the user wants to open in their browser
@@ -237,16 +237,16 @@ See `dev-net.md` for the full discussion.
 
 ### Claude plugins
 
-Marketplace plugins (e.g. [superpowers](https://github.com/anthropics/claude-plugins-official)) are installed **natively** in the container, not synced from the host. On first `claude`/`all` start the entrypoint runs `claude plugin marketplace add` + `claude plugin install` for a configurable set; the marketplace is a public GitHub repo, which the egress firewall already allows. Skills then load namespaced (`superpowers:brainstorming`) and update with the plugin. Plugin state persists in the `agentic-sandbox-claude` volume, and the install commands are idempotent so they're cheap to re-run each boot.
+Marketplace plugins (from e.g. [claude-plugins-official](https://github.com/anthropics/claude-plugins-official)) are installed **natively** in the container, not synced from the host. On first `claude`/`all` start the entrypoint runs `claude plugin marketplace add` + `claude plugin install` for a configurable set; the marketplace is a public GitHub repo, which the egress firewall already allows. Skills then load namespaced (`<plugin>:<skill>`) and update with the plugin. Plugin state persists in the `agentic-sandbox-claude` volume, and the install commands are idempotent so they're cheap to re-run each boot.
 
-Defaults install the superpowers skill set. Override at start:
+No plugins are installed by default. Name them at start:
 
 ```bash
-# add more plugins / marketplaces (space-separated plugin@marketplace ids)
-agent-sandbox start ~/Repos/app -e SANDBOX_CLAUDE_PLUGINS="superpowers@claude-plugins-official other@mkt"
-# or disable plugin install entirely
-agent-sandbox start ~/Repos/app -e SANDBOX_CLAUDE_PLUGINS=
+# space-separated plugin@marketplace ids
+agent-sandbox start ~/Repos/app -e SANDBOX_CLAUDE_PLUGINS="some-plugin@claude-plugins-official other@mkt"
 ```
+
+Removing a plugin from this list does not uninstall it: the install persists in the shared `agentic-sandbox-claude` volume. To remove one, run `claude plugin uninstall <plugin>@<marketplace>` in any Claude sandbox.
 
 This is why `sync-skills` only pushes *symlinked* skills: the real (non-symlink) directories in `~/.claude/skills` are plugin-materialized copies, and the sandbox gets those from the plugin instead.
 
