@@ -425,7 +425,8 @@ The prune is deliberately scoped to this image — it never runs `docker image p
 ├── entrypoint.sh           # Startup: installs agents, sets up git auth
 ├── .env.example            # API key template
 ├── extensions/             # Optional language Dockerfiles
-├── tests/                  # Unit tests for sbx naming helpers
+├── claude-managed/         # Claude Code managed settings and the no-push hook (root-owned in the image)
+├── tests/                  # Tests for sbx naming helpers and the no-push hook
 └── sandbox-runtime/        # PARKED: lighter sandbox-runtime alternative
     ├── KNOWN-ISSUES.md     #   reason it's not active (upstream TUI bug)
     └── ...
@@ -444,6 +445,7 @@ The prune is deliberately scoped to this image — it never runs `docker image p
 - **Self-healing firewall**: the background refresh loop re-checks the rules, not just the allowlist, and re-applies the full policy if they have been flushed or weakened — so a sandbox that lost its firewall is re-fenced within one interval (default 300 s) instead of staying open until it is next recreated. The repair reuses the allowlist it already resolved, because re-resolving needs exactly the working egress that is broken at that moment.
 - **Strict sudo by default**: the agent has no general root, so the firewall cannot be removed from inside. Costs runtime `apt-get`; `--allow-sudo` (or `SANDBOX_ALLOW_SUDO=1`) opts a sandbox in, and `agent-sandbox sudo <container> on` grants it to a running one until restart. See "Sudo modes" above. With sudo allowed the firewall stops accidental and injected egress, not an agent that deliberately sets out to defeat it — the self-healing loop makes that tamper-evident rather than tamper-proof.
 - **Git metadata is read-only**: the project is mounted read-write, and git on the host executes `.git/hooks/*` and acts on `.git/config` (`core.hooksPath`, `core.fsmonitor`, filter and diff drivers, aliases). An agent able to write either could run code on your machine the next time you use git in that project — for example during the signing rebase. `agent-sandbox start` therefore mounts both read-only over the project mount (creating `.git/hooks` on the host if it is missing). Commits, branches, fetch, pull and checkout still work; commands that write repo config (`git remote add`, `git branch -u`, local `git config`, creating a branch that tracks a remote one) fail in the sandbox and belong on the host. Opt out per sandbox with `--writable-git-meta`. Only applies to sandboxes created after this change, and only to the top-level repo (not submodules under `.git/modules`). Because a bind-mounted file pins its inode, a `git config` you run on the host reaches a running sandbox only after it restarts.
+- **Agents cannot push**: the read-only `SANDBOX_GITHUB_TOKEN` makes GitHub reject pushes. On top of that, the image installs Claude Code managed settings (`/etc/claude-code/managed-settings.json`) with a hook that refuses `git push` in any form and `gh pr create`, `gh pr merge`, `gh repo sync` and `gh release create`. Both files are root-owned, so unlike `settings.json` in the shared `~/.claude` volume, an agent cannot edit or remove them (unless the sandbox has sudo). The hook also covers the case where a token with write access is injected by mistake. Source: `claude-managed/`. Test: `tests/test-no-git-push.sh`.
 
 ### Known limits
 

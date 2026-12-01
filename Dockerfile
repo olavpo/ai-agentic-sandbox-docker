@@ -210,6 +210,18 @@ USER root
 RUN echo "$USERNAME ALL=(root) NOPASSWD: /usr/local/bin/sandbox-privileged-boot.sh" \
         > /etc/sudoers.d/$USERNAME-boot \
     && chmod 0440 /etc/sudoers.d/$USERNAME-boot
+
+# Claude Code managed settings: a hook that refuses git push and gh PR
+# commands. Root-owned, so the agent (which runs with
+# --dangerously-skip-permissions and owns ~/.claude) cannot edit or remove it.
+# The read-only GITHUB_TOKEN already makes pushes fail at GitHub; this stops
+# agents trying, and still holds if a token with write access is ever injected.
+# A sandbox with sudo (--allow-sudo) can still change it.
+# Create the folders first: COPY --chmod would give a new parent folder the
+# file's mode (644), which the agent user cannot open.
+RUN mkdir -p -m 755 /etc/claude-code /usr/local/lib/agent-sandbox
+COPY --chmod=644 claude-managed/managed-settings.json /etc/claude-code/managed-settings.json
+COPY --chmod=755 claude-managed/no-git-push.sh /usr/local/lib/agent-sandbox/no-git-push.sh
 USER $USERNAME
 
 WORKDIR /workspaces
