@@ -451,6 +451,9 @@ cmd_start() {
         -e "PROJECT_DIR=$project_dir"
         -e "SSH_AUTH_SOCK="
         -e "AGENT_CHOICE=$agent_choice"
+        # Remote Control is on for every session (managed settings). Name the
+        # sessions after the project so they are easy to find in the app.
+        -e "CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX=SBX: $project_name"
     )
     [[ -n "${ANTHROPIC_API_KEY:-}" ]] && env_args+=(-e "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY")
     [[ -n "${OPENAI_API_KEY:-}" ]]    && env_args+=(-e "OPENAI_API_KEY=$OPENAI_API_KEY")
