@@ -224,6 +224,16 @@ COPY --chmod=644 claude-managed/managed-settings.json /etc/claude-code/managed-s
 COPY --chmod=755 claude-managed/no-git-push.sh /usr/local/lib/agent-sandbox/no-git-push.sh
 USER $USERNAME
 
+# Supply-chain delay: npm, npx and uv only install versions published more
+# than 7 days ago. Most malicious releases are found and pulled within days,
+# and a freshly registered look-alike name (slopsquatting) is too new to
+# install. Set after the build steps so it does not change what the image
+# installs. Override one command with --min-release-age 0 (npm) or
+# --exclude-newer <date> (uv), for example for an urgent security fix.
+# Plain pip is not covered; prefer uv pip.
+ENV npm_config_min_release_age=7
+ENV UV_EXCLUDE_NEWER="7 days"
+
 WORKDIR /workspaces
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
