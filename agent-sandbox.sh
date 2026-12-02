@@ -459,11 +459,18 @@ cmd_start() {
     [[ -n "${OPENAI_API_KEY:-}" ]]    && env_args+=(-e "OPENAI_API_KEY=$OPENAI_API_KEY")
     [[ -n "${MISTRAL_API_KEY:-}" ]]   && env_args+=(-e "MISTRAL_API_KEY=$MISTRAL_API_KEY")
     # Git identity, so sandbox commits carry the user's name instead of the
-    # entrypoint's "Agent Sandbox" fallback.
-    local git_var
-    for git_var in GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
-        [[ -n "${!git_var:-}" ]] && env_args+=(-e "$git_var=${!git_var}")
-    done
+    # entrypoint's "Agent Sandbox" fallback. GIT_* variables set on the host
+    # win; otherwise use the identity the host's git config gives this
+    # project (includeIf rules apply, so work repos get the work email).
+    local git_name git_email
+    git_name="${GIT_AUTHOR_NAME:-$(git -C "$project_dir" config user.name 2>/dev/null || true)}"
+    git_email="${GIT_AUTHOR_EMAIL:-$(git -C "$project_dir" config user.email 2>/dev/null || true)}"
+    if [[ -n "$git_name" ]]; then
+        env_args+=(-e "GIT_AUTHOR_NAME=$git_name" -e "GIT_COMMITTER_NAME=${GIT_COMMITTER_NAME:-$git_name}")
+    fi
+    if [[ -n "$git_email" ]]; then
+        env_args+=(-e "GIT_AUTHOR_EMAIL=$git_email" -e "GIT_COMMITTER_EMAIL=${GIT_COMMITTER_EMAIL:-$git_email}")
+    fi
     # GitHub access: ONLY the dedicated read-only sandbox token. Never fall
     # back to the user's personal GITHUB_TOKEN — agents must not inherit
     # broader scopes than the sandbox token grants.
