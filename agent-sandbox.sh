@@ -38,7 +38,7 @@ Commands:
   sync-skills [container] [push|pull]  Sync skills between host and container
 
 Options for `start`:
-  -n, --name NAME        Container name (default: agentic-sandbox-<project dir name>).
+  -n, --name NAME        Container name (default: sbx-<project dir name>, as sbx uses).
                          An existing container is resumed only if it mounts the
                          same project directory.
   --agent NAME           Which agent to install/mount: claude (default), copilot,
@@ -205,6 +205,31 @@ wait_for_firewall() {
     exit 1
 }
 
+# Default container name for a project path. Same rule as `sbx`:
+# sbx-<sanitised basename>, with a short path hash appended when that name
+# belongs to a different project. A container from before this rule
+# (agentic-sandbox-<basename>) is reused when it holds the same project.
+# Keep in step with derive_container_name in sbx.
+default_container_name() {
+    local project_dir="$1" base name
+    base=$(basename "$project_dir" \
+        | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+        | LC_ALL=C sed -E 's/[^a-z0-9_.-]+/-/g; s/-+/-/g; s/^[-.]+//; s/[-.]+$//')
+    [[ -z "$base" ]] && base="project"
+    local legacy="agentic-sandbox-${base}"
+    if docker ps -a --format '{{.Names}}' | grep -Fqx "$legacy" \
+            && [[ "$(docker inspect -f '{{index .Config.Labels "agentic-sandbox-project"}}' "$legacy" 2>/dev/null)" == "$project_dir" ]]; then
+        echo "$legacy"
+        return
+    fi
+    name="sbx-${base}"
+    if docker ps -a --format '{{.Names}}' | grep -Fqx "$name" \
+            && [[ "$(docker inspect -f '{{index .Config.Labels "agentic-sandbox-project"}}' "$name" 2>/dev/null)" != "$project_dir" ]]; then
+        name="${name}-$(printf '%s' "$project_dir" | shasum -a 256 | cut -c1-4)"
+    fi
+    echo "$name"
+}
+
 cmd_start() {
     local project_dir=""
     local container_name=""
@@ -280,10 +305,7 @@ cmd_start() {
     # Default the name from the project directory, so starting a second project
     # never lands in the first project's container.
     if [[ -z "$container_name" ]]; then
-        container_name="agentic-sandbox-$(basename "$project_dir" \
-            | LC_ALL=C tr '[:upper:]' '[:lower:]' \
-            | LC_ALL=C sed -E 's/[^a-z0-9_.-]+/-/g; s/-+/-/g; s/^[-.]+//; s/[-.]+$//')"
-        container_name="${container_name%-}"
+        container_name=$(default_container_name "$project_dir")
     fi
 
     ensure_image

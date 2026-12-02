@@ -163,7 +163,9 @@ sbx stop           # end background sessions, then stop the sandbox
 
 Sandboxes are named after the project directory (`~/projects/my-app` →
 `sbx-my-app`); the absolute project path is stored as a Docker label, and a
-short path hash is appended if two projects share a basename. When the last
+short path hash is appended if two projects share a basename. `agent-sandbox
+start` uses the same names, so both commands reach the same sandbox; a
+container named `agentic-sandbox-<project>` from before this is still resumed. When the last
 interactive session exits, the sandbox is **stopped automatically** — not
 removed, so container state and volumes persist and the next `sbx` resumes
 where you left off.

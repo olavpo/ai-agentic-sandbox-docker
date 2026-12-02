@@ -112,12 +112,21 @@ wait_for_firewall() {
 
 # Container name for a project path: sbx-<sanitized basename>, with a short
 # path hash appended when that name is taken by a different project (or by a
-# pre-label container whose project path is unknown).
+# pre-label container whose project path is unknown). Keep in step with
+# default_container_name in agent-sandbox.sh.
 derive_container_name() {
     local project_dir="$1"
     local base
     base=$(sanitize_name "$(basename "$project_dir")")
     [[ -z "$base" ]] && base="project"
+    # Reuse a container that `agent-sandbox start` created for this project
+    # before it adopted the sbx- names.
+    local legacy="agentic-sandbox-${base}"
+    if container_exists "$legacy" \
+            && [[ "$(container_project_label "$legacy")" == "$project_dir" ]]; then
+        echo "$legacy"
+        return
+    fi
     local name="sbx-${base}"
     if container_exists "$name" \
             && [[ "$(container_project_label "$name")" != "$project_dir" ]]; then
