@@ -191,9 +191,10 @@ appears in the Claude app as `SBX: <project>`. You can also open it with
 
 Note the following:
 
-- The project must be trusted first. A background session cannot show the
-  trust prompt, so `sbx bg` stops with an error in a new project. Run
-  `sbx new` there once and accept the prompt.
+- `sbx bg` trusts the project automatically. A background session cannot
+  show the workspace trust prompt, so on the first `sbx bg` in a project the
+  prompt is recorded as accepted in the sandbox's Claude config. The
+  container is the trust boundary; this does not change trust on the host.
 - The sandbox stays running while a background session works or waits for
   input. When an interactive `sbx` session exits, the sandbox is stopped
   only if no background session is active. A finished background session

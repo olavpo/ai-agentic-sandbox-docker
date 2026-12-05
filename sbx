@@ -263,6 +263,25 @@ sys.exit(0 if projects.get(sys.argv[1], {}).get("hasTrustDialogAccepted") else 1
 ' "$2" 2>/dev/null
 }
 
+# Record the trust prompt as accepted for the project in the sandbox's
+# Claude config. Writes a temp file and renames it, so a reader never sees
+# a half-written config.
+trust_project() {
+    docker exec "$1" python3 -c '
+import json, os, sys, tempfile
+cfg = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", os.path.expanduser("~/.claude")), ".claude.json")
+try:
+    data = json.load(open(cfg))
+except FileNotFoundError:
+    data = {}
+data.setdefault("projects", {}).setdefault(sys.argv[1], {})["hasTrustDialogAccepted"] = True
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg), prefix=".claude.json.")
+with os.fdopen(fd, "w") as f:
+    json.dump(data, f, indent=2)
+os.replace(tmp, cfg)
+' "$2"
+}
+
 # Start a background Claude session in the project's sandbox and return at
 # once. Needs no terminal, so other agents and scripts can call it. The
 # session runs under the sandbox's Claude daemon with Remote Control on
@@ -281,13 +300,16 @@ cmd_bg() {
     ensure_sandbox "$project_dir" claude
 
     # A background session cannot show the workspace trust prompt, and Claude
-    # refuses to start one in an untrusted folder. Say how to fix it in sbx
-    # terms instead of Claude's generic message.
+    # refuses to start one in an untrusted folder. Trust the project for the
+    # sandbox's Claude: the container is the trust boundary, and sessions
+    # there already run with --dangerously-skip-permissions.
     if ! project_trusted "$CONTAINER" "$project_dir"; then
-        echo "Error: Claude in the sandbox does not trust $project_dir yet." >&2
-        echo "  Run sbx there once and accept the trust prompt, then retry:" >&2
-        echo "    cd $project_dir && sbx new" >&2
-        exit 1
+        echo "Trusting $project_dir for Claude in the sandbox (first background session)." >&2
+        trust_project "$CONTAINER" "$project_dir" || {
+            echo "Error: could not mark $project_dir as trusted." >&2
+            echo "  Run sbx new there once and accept the trust prompt, then retry." >&2
+            exit 1
+        }
     fi
 
     local -a name_args=()
