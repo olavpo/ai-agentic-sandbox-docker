@@ -205,9 +205,13 @@ Note the following:
   the Claude app, then stops the container. Conversations are kept.
 - When an interactive `sbx` session exits, the sandbox is stopped only if
   no background session is working or waiting for input.
-- Messages sent to the session from another Claude session wait for your
-  approval in the app, because the sandbox runs in a different permission
-  mode.
+- Other Claude sessions can send instructions to a sandbox session: the
+  managed settings set `crossSessionInbound` to `accept`, so messages
+  arrive without an approval step. Messages from a sandbox session to a
+  host session are still held, because the sandbox skips permission
+  prompts and the host session does not; in the Claude app they cannot be
+  approved and expire after five minutes. Have the brief name where the
+  result goes (a branch or a file) instead of asking for a reply.
 
 Management stays in `agent-sandbox` (`build`, `stop`, `remove`,
 `sync-skills`, `reset-config`). To create a sandbox with non-default options

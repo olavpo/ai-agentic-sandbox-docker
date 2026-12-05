@@ -19,5 +19,6 @@
       "Bash(git push *)"
     ]
   },
-  "remoteControlAtStartup": true
+  "remoteControlAtStartup": true,
+  "crossSessionInbound": "accept"
 }

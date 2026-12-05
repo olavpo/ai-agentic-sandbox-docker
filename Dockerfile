@@ -212,7 +212,9 @@ RUN echo "$USERNAME ALL=(root) NOPASSWD: /usr/local/bin/sandbox-privileged-boot.
     && chmod 0440 /etc/sudoers.d/$USERNAME-boot
 
 # Claude Code managed settings: a hook that refuses git push and gh PR
-# commands. Root-owned, so the agent (which runs with
+# commands, Remote Control at startup, and crossSessionInbound "accept" so
+# host sessions can message sandbox sessions without an approval step.
+# Root-owned, so the agent (which runs with
 # --dangerously-skip-permissions and owns ~/.claude) cannot edit or remove it.
 # The read-only GITHUB_TOKEN already makes pushes fail at GitHub; this stops
 # agents trying, and still holds if a token with write access is ever injected.
