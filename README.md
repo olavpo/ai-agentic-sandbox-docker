@@ -8,7 +8,7 @@ This repo currently uses the **Docker setup at the root** as the active path. A 
 
 ## Features
 
-- Isolated Docker containers with resource limits (8 GB RAM, 4 CPUs, 1 GB `/dev/shm` for Chromium)
+- Isolated Docker containers with resource limits (8 GB RAM, 1 GB `/dev/shm` for Chromium; no CPU limit, so a sandbox can use all the Docker VM's CPUs)
 - **Egress firewall** dropping outbound traffic to anything outside an allowlist (Anthropic, GitHub, npm, pypi, dhis2.org, dev CDNs)
 - Pre-installed runtimes: Python 3 (with `uv`), Node.js 22 LTS, npm/pnpm/yarn, Go (pinned in the Dockerfile, native architecture; module downloads via `proxy.golang.org`)
 - Pre-installed Playwright + chromium with all Ubuntu 24.04 system deps; the browsers directory is agent-writable so projects can add the revision their npm Playwright pins
@@ -30,7 +30,7 @@ This repo currently uses the **Docker setup at the root** as the active path. A 
 ## Requirements
 
 - Docker with BuildKit (the Dockerfile uses `COPY --chmod`). Docker Desktop has it built in; with Colima or another Homebrew-installed CLI, install the plugin: `brew install docker-buildx`, and make sure `~/.docker/config.json` lists `"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]`
-- With Colima, keep projects under `$HOME` (the only directory Colima shares by default) and give the VM at least 4 CPUs and 8 GB, which is what each sandbox is limited to
+- With Colima, keep projects under `$HOME` (the only directory Colima shares by default) and give the VM at least 8 GB, which is each sandbox's memory limit. Sandboxes have no CPU limit; the VM's CPU count is what they share
 - API keys for the agents you want to use
 
 ## Quick Start

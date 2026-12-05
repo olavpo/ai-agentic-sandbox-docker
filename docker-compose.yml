@@ -67,12 +67,12 @@ services:
     # buffers there and its renderer crashes ("Page crashed") when it fills.
     shm_size: 1gb
 
-    # Resource limits to prevent runaway agents
+    # Memory limit to prevent runaway agents. No CPU limit: the sandbox
+    # uses whatever the Docker VM has.
     deploy:
       resources:
         limits:
           memory: 8g
-          cpus: "4"
 
 # Uncomment to attach to an external user-defined network.
 # networks:

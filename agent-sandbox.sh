@@ -669,7 +669,6 @@ cmd_start() {
         "${cap_args[@]+"${cap_args[@]}"}" \
         "${port_args[@]+"${port_args[@]}"}" \
         --memory=8g \
-        --cpus=4 \
         --shm-size=1g \
         "${volumes[@]}" \
         ${env_args[@]+"${env_args[@]}"} \
