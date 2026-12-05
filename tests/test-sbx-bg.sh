@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unit tests for sbx bg helpers and argument checks. No docker required.
+# Unit tests for sbx bg and sbx stop helpers and argument checks. No docker required.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,6 +35,27 @@ assert_eq "mixed list"              "2" "$(echo "[$working,$done_,$waiting,$inte
 assert_eq "invalid json gives 0"    "0" "$(echo 'not json' | count_bg_in_json)"
 assert_eq "empty input gives 0"     "0" "$(printf '' | count_bg_in_json)"
 
+# bg_ids_in_json: every background id, finished or not; interactive skipped.
+assert_eq "ids of all bg sessions" "a1 a2 a3 a5" \
+    "$(echo "[$working,$done_,$waiting,$held,$interactive]" | bg_ids_in_json | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "no ids from empty list" "" "$(echo '[]' | bg_ids_in_json)"
+assert_eq "no ids from invalid json" "" "$(echo 'nope' | bg_ids_in_json)"
+
+# count_interactive_ptys: ps output modelled on a sandbox with the entrypoint
+# (pts/0), a daemon holding PTYs, and optionally a person attached (pts/1).
+ps_idle='    1     0 pts/0    /bin/bash
+  743     1 pts/0    /bin/bash /usr/local/bin/entrypoint.sh /bin/bash
+ 1024     1 ?        /home/agent/.local/bin/claude daemon run --origin transient
+ 1034  1024 ?        claude bg-pty-host --bg-pty-host /tmp/x.sock
+ 1046  1034 pts/2    claude bg-spare --bg-spare /tmp/y.sock
+ 1050  1034 pts/3    claude --bg session'
+ps_attached="$ps_idle
+ 2000     0 pts/1    /bin/bash -lc exec claude
+ 2001  2000 pts/1    claude"
+assert_eq "daemon PTYs ignored"      "1" "$(printf '%s\n' "$ps_idle" | count_interactive_ptys)"
+assert_eq "attached person counted"  "2" "$(printf '%s\n' "$ps_attached" | count_interactive_ptys)"
+assert_eq "empty ps gives 0"         "0" "$(printf '' | count_interactive_ptys)"
+
 # Argument checks run before any docker call.
 out=$("$SBX" bg 2>&1); rc=$?
 assert_eq "bg without brief fails" "1" "$rc"
@@ -44,5 +65,10 @@ out=$("$SBX" bg --bogus x 2>&1); rc=$?
 assert_eq "bg with unknown option fails" "1" "$rc"
 out=$("$SBX" bg -C /nonexistent/dir x 2>&1); rc=$?
 assert_eq "bg with missing dir fails" "1" "$rc"
+
+out=$("$SBX" stop --bogus 2>&1); rc=$?
+assert_eq "stop with unknown argument fails" "1" "$rc"
+out=$("$SBX" stop -C /nonexistent/dir 2>&1); rc=$?
+assert_eq "stop with missing dir fails" "1" "$rc"
 
 exit $fail

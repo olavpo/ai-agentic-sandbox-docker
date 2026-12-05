@@ -22,6 +22,7 @@ usage() {
     cat <<'USAGE'
 Usage: sbx [new|shell|list] [--agent NAME]
        sbx bg [-n NAME] [-C DIR] BRIEF
+       sbx stop [-C DIR]
 
   sbx                Create-or-resume the sandbox for the current directory
                      and launch claude (continues the previous session when
@@ -34,6 +35,9 @@ Usage: sbx [new|shell|list] [--agent NAME]
                      BRIEF "-" reads the brief from stdin. -n sets the
                      session name; -C uses DIR instead of the current
                      directory. Prints the session id.
+  sbx stop           End the sandbox's background sessions (claude stop),
+                     then stop the sandbox. Refuses while an interactive
+                     session is attached. -C uses DIR.
 
 Options:
   --agent NAME       claude (default), copilot, or vibe.
@@ -191,16 +195,46 @@ print(sum(1 for s in data if active(s)))
 ' 2>/dev/null || echo 0
 }
 
+# Pure helper (tested): from `ps -eo pid=,ppid=,tty=,args=` on stdin, count
+# the distinct PTYs held by processes that do not descend from a
+# `claude daemon` process. The daemon keeps PTYs for background sessions
+# and spare slots; those are not people attached to the sandbox.
+count_interactive_ptys() {
+    awk '
+        { pid=$1; ppid[pid]=$2; tty[pid]=$3
+          $1=$2=$3=""; args[pid]=$0 }
+        END {
+            for (p in tty) {
+                if (tty[p] !~ /^pts\//) continue
+                q = p; daemon = 0
+                for (i = 0; i < 64 && q != "" && q != 0; i++) {
+                    if (args[q] ~ /claude daemon/) { daemon = 1; break }
+                    q = ppid[q]
+                }
+                if (!daemon) seen[tty[p]] = 1
+            }
+            n = 0; for (t in seen) n++
+            print n
+        }'
+}
+
+# PTYs in use by people in the container (see count_interactive_ptys).
+# Empty when the container is gone or docker fails.
+open_interactive_ptys() {
+    local ps_out
+    ps_out=$(docker exec "$1" ps -eo pid=,ppid=,tty=,args= 2>/dev/null) || return 0
+    printf '%s\n' "$ps_out" | count_interactive_ptys
+}
+
 maybe_stop() {
     local container="$1" open_ptys
-    open_ptys=$(docker exec "$container" sh -c \
-        'ps -eo tty= | grep pts | sort -u | wc -l' 2>/dev/null \
-        | tr -d '[:space:]') || true
+    open_ptys=$(open_interactive_ptys "$container")
     if [[ -z "$open_ptys" ]]; then
         return 0   # container gone or docker error — never block exit on cleanup
     fi
-    # Background sessions (`sbx bg`) hold no PTY, so count them separately;
-    # stopping the container would kill them.
+    # Background sessions (`sbx bg`) run under the Claude daemon, whose PTYs
+    # are not counted above, so count them separately; stopping the
+    # container would kill them.
     local bg
     bg=$(count_bg_sessions "$container")
     if [[ "$bg" -gt 0 ]]; then
@@ -330,6 +364,55 @@ The sandbox keeps running while a background session is active.
 EOF
 }
 
+# Pure helper (tested): ids of all background sessions, finished or not,
+# in `claude agents --json` output, one per line.
+bg_ids_in_json() {
+    python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit()
+for s in data:
+    if isinstance(s, dict) and s.get("kind") == "background" and s.get("id"):
+        print(s["id"])
+' 2>/dev/null || true
+}
+
+# Stop the project's sandbox cleanly: end its background sessions with
+# `claude stop` (so they leave no offline Remote Control entries), then stop
+# the container. Refuses while an interactive session is attached.
+cmd_stop() {
+    local project_dir="$1"
+    local container
+    container=$(derive_container_name "$project_dir")
+    if ! container_running "$container"; then
+        echo "No running sandbox for $project_dir."
+        return 0
+    fi
+
+    local open_ptys
+    open_ptys=$(open_interactive_ptys "$container")
+    if [[ -n "$open_ptys" && "$open_ptys" -gt 1 ]]; then
+        echo "Error: $((open_ptys - 1)) interactive session(s) attached to '$container'." >&2
+        echo "  Exit them first, or force it with: agent-sandbox stop $container" >&2
+        exit 1
+    fi
+
+    local json id n=0
+    json=$(docker exec "$container" /home/agent/.local/bin/claude agents --json 2>/dev/null) || json="[]"
+    while IFS= read -r id; do
+        [[ -z "$id" ]] && continue
+        echo "Stopping background session $id..."
+        docker exec "$container" /home/agent/.local/bin/claude stop "$id" >/dev/null 2>&1 \
+            || echo "  (could not stop $id; the container stop will end it)" >&2
+        n=$((n + 1))
+    done < <(printf '%s' "$json" | bg_ids_in_json)
+
+    docker stop "$container" >/dev/null
+    echo "Sandbox '$container' stopped ($n background session(s) ended; conversations kept)."
+}
+
 cmd_launch() {
     local mode="$1" agent="$2"
     local project_dir
@@ -363,6 +446,21 @@ main() {
             new)   mode="new"; shift ;;
             shell) mode="shell"; shift ;;
             list)  cmd_list; exit 0 ;;
+            stop)
+                shift
+                local stop_dir=""
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        -C|--dir) stop_dir="${2:?--dir requires a value}"; shift 2 ;;
+                        *) echo "Unknown argument for stop: $1" >&2; exit 1 ;;
+                    esac
+                done
+                local stop_project
+                stop_project=$(cd "${stop_dir:-.}" && pwd -P) \
+                    || { echo "Error: cannot resolve ${stop_dir:-current directory}" >&2; exit 1; }
+                cmd_stop "$stop_project"
+                exit 0
+                ;;
             bg)
                 shift
                 local name="" dir=""

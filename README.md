@@ -158,6 +158,7 @@ sbx shell          # bash shell instead of claude
 sbx list           # all sandboxes: name, status, project path
 sbx --agent vibe   # another agent (claude is the default)
 sbx bg "<brief>"   # background claude session; returns at once
+sbx stop           # end background sessions, then stop the sandbox
 ```
 
 Sandboxes are named after the project directory (`~/projects/my-app` →
@@ -195,11 +196,13 @@ Note the following:
   show the workspace trust prompt, so on the first `sbx bg` in a project the
   prompt is recorded as accepted in the sandbox's Claude config. The
   container is the trust boundary; this does not change trust on the host.
-- The sandbox stays running while a background session works or waits for
-  input. When an interactive `sbx` session exits, the sandbox is stopped
-  only if no background session is active. A finished background session
-  does not keep it running; its conversation is kept and `claude --resume`
-  lists it.
+- You can close the terminal: the session runs inside the container.
+  Nothing stops the sandbox when a background session finishes. Stop it
+  with `sbx stop` in the project (or `sbx stop -C <dir>`). It ends each
+  background session with `claude stop`, so no offline entries are left in
+  the Claude app, then stops the container. Conversations are kept.
+- When an interactive `sbx` session exits, the sandbox is stopped only if
+  no background session is working or waiting for input.
 - Messages sent to the session from another Claude session wait for your
   approval in the app, because the sandbox runs in a different permission
   mode.
