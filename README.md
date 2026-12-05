@@ -157,6 +157,7 @@ sbx new            # fresh claude session (no --continue)
 sbx shell          # bash shell instead of claude
 sbx list           # all sandboxes: name, status, project path
 sbx --agent vibe   # another agent (claude is the default)
+sbx bg "<brief>"   # background claude session; returns at once
 ```
 
 Sandboxes are named after the project directory (`~/projects/my-app` →
@@ -170,6 +171,37 @@ Inside the container the project is mounted at its full host path (e.g.
 `/Users/you/projects/my-app`), so Claude's per-project session history —
 which is keyed by path in the shared config volume — never collides between
 projects, even when two projects share a basename.
+
+### Background sessions: `sbx bg`
+
+`sbx bg` starts a Claude background session (`claude --bg`) in the
+project's sandbox and returns at once. It needs no terminal, so another
+Claude session or a script can call it.
+
+```bash
+sbx bg "Fix the failing date test and commit on a fix/ branch."
+sbx bg -n date-fix "..."            # name the session
+sbx bg -C ~/projects/my-app "..."   # project other than the current directory
+cat brief.md | sbx bg -             # read the brief from stdin
+```
+
+The command prints the session id. The session has Remote Control on, so it
+appears in the Claude app as `SBX: <project>`. You can also open it with
+`sbx shell` and then `claude attach <id>`.
+
+Note the following:
+
+- The project must be trusted first. A background session cannot show the
+  trust prompt, so `sbx bg` stops with an error in a new project. Run
+  `sbx new` there once and accept the prompt.
+- The sandbox stays running while a background session works or waits for
+  input. When an interactive `sbx` session exits, the sandbox is stopped
+  only if no background session is active. A finished background session
+  does not keep it running; its conversation is kept and `claude --resume`
+  lists it.
+- Messages sent to the session from another Claude session wait for your
+  approval in the app, because the sandbox runs in a different permission
+  mode.
 
 Management stays in `agent-sandbox` (`build`, `stop`, `remove`,
 `sync-skills`, `reset-config`). To create a sandbox with non-default options
@@ -426,7 +458,7 @@ The prune is deliberately scoped to this image — it never runs `docker image p
 ├── .env.example            # API key template
 ├── extensions/             # Optional language Dockerfiles
 ├── claude-managed/         # Claude Code managed settings and the no-push hook (root-owned in the image)
-├── tests/                  # Tests for sbx naming helpers and the no-push hook
+├── tests/                  # Tests for sbx helpers and the no-push hook
 └── sandbox-runtime/        # PARKED: lighter sandbox-runtime alternative
     ├── KNOWN-ISSUES.md     #   reason it's not active (upstream TUI bug)
     └── ...

@@ -21,6 +21,7 @@ PROJECT_LABEL="agentic-sandbox-project"
 usage() {
     cat <<'USAGE'
 Usage: sbx [new|shell|list] [--agent NAME]
+       sbx bg [-n NAME] [-C DIR] BRIEF
 
   sbx                Create-or-resume the sandbox for the current directory
                      and launch claude (continues the previous session when
@@ -28,13 +29,18 @@ Usage: sbx [new|shell|list] [--agent NAME]
   sbx new            Same, but start a fresh claude session (no --continue).
   sbx shell          Same, but open a bash shell instead of claude.
   sbx list           List all sandboxes with their project paths.
+  sbx bg BRIEF       Start a background claude session with BRIEF as its
+                     first prompt and return at once. Needs no terminal.
+                     BRIEF "-" reads the brief from stdin. -n sets the
+                     session name; -C uses DIR instead of the current
+                     directory. Prints the session id.
 
 Options:
   --agent NAME       claude (default), copilot, or vibe.
 
 Sandboxes are named after the project directory (~/Repos/my-app →
 sbx-my-app). When the last interactive session exits, the sandbox is
-stopped, not removed. Management commands (build, stop, remove,
+stopped, not removed, unless a background session is still active. Management commands (build, stop, remove,
 sync-skills, reset-config) live in agent-sandbox.
 USAGE
 }
@@ -156,6 +162,35 @@ agent_command() {
 # returns, so the process table is race-free. The container is created with
 # `docker run -dit`, so the entrypoint permanently holds one PTY (pts/0) —
 # the idle baseline is 1, not 0.
+# Number of background Claude sessions running in the container, from
+# `claude agents --json` (which lists interactive and background sessions).
+# Prints 0 when the command fails, so cleanup falls back to the PTY count.
+count_bg_sessions() {
+    local json
+    json=$(docker exec "$1" /home/agent/.local/bin/claude agents --json 2>/dev/null) || { echo 0; return; }
+    printf '%s' "$json" | count_bg_in_json
+}
+
+# Pure helper (tested): count unfinished background sessions in
+# `claude agents --json` output.
+count_bg_in_json() {
+    python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    print(0); sys.exit()
+# A finished session (state "done") stays listed until stopped; stopping
+# the container ends it, but its conversation is kept and resumable. One
+# that is waiting (status "waiting", e.g. on a permission prompt) still
+# counts, even when its last turn is done.
+def active(s):
+    return (isinstance(s, dict) and s.get("kind") == "background"
+            and (s.get("state") != "done" or s.get("status") == "waiting"))
+print(sum(1 for s in data if active(s)))
+' 2>/dev/null || echo 0
+}
+
 maybe_stop() {
     local container="$1" open_ptys
     open_ptys=$(docker exec "$container" sh -c \
@@ -164,7 +199,13 @@ maybe_stop() {
     if [[ -z "$open_ptys" ]]; then
         return 0   # container gone or docker error — never block exit on cleanup
     fi
-    if [[ "$open_ptys" -le 1 ]]; then
+    # Background sessions (`sbx bg`) hold no PTY, so count them separately;
+    # stopping the container would kill them.
+    local bg
+    bg=$(count_bg_sessions "$container")
+    if [[ "$bg" -gt 0 ]]; then
+        echo "Sandbox '$container' left running ($bg background session(s) active)."
+    elif [[ "$open_ptys" -le 1 ]]; then
         docker stop "$container" >/dev/null 2>&1 || true
         echo "Sandbox '$container' stopped."
     else
@@ -172,38 +213,110 @@ maybe_stop() {
     fi
 }
 
+# Create, start or reuse the sandbox for a project and wait for its firewall.
+# Sets CONTAINER and WORKDIR (docker exec -w arguments, possibly empty).
+# Progress messages go to stderr, so `sbx bg` output stays parseable.
+ensure_sandbox() {
+    local project_dir="$1" agent="$2"
+    CONTAINER=$(derive_container_name "$project_dir")
+
+    if container_running "$CONTAINER"; then
+        echo "Using running sandbox '$CONTAINER'..." >&2
+    elif container_exists "$CONTAINER"; then
+        echo "Starting stopped sandbox '$CONTAINER'..." >&2
+        docker start "$CONTAINER" >/dev/null
+    else
+        echo "Creating sandbox '$CONTAINER' for $project_dir..." >&2
+        "$AGENT_SANDBOX" start "$project_dir" -n "$CONTAINER" --agent "$agent" >&2
+    fi
+
+    # Block until egress is actually filtered. No-op once the marker exists,
+    # so the already-running and just-created paths cost nothing.
+    wait_for_firewall "$CONTAINER" >&2
+
+    # Workdir: the full-path mount (PROJECT_DIR), or the legacy /<basename>
+    # mount for containers created before PROJECT_DIR existed.
+    local proj_dir proj
+    proj_dir=$(docker exec "$CONTAINER" printenv PROJECT_DIR 2>/dev/null || true)
+    if [[ -z "$proj_dir" ]]; then
+        proj=$(docker exec "$CONTAINER" printenv PROJECT_NAME 2>/dev/null || true)
+        [[ -n "$proj" ]] && proj_dir="/$proj"
+    fi
+    WORKDIR=()
+    [[ -n "$proj_dir" ]] && WORKDIR=(-w "$proj_dir")
+    return 0
+}
+
+# True when Claude in the container has accepted the trust prompt for the
+# project. CLAUDE_CONFIG_DIR is ~/.claude in the sandbox, so the global
+# config is ~/.claude/.claude.json. Unknown layout counts as trusted, so
+# Claude's own check stays the last word.
+project_trusted() {
+    docker exec "$1" python3 -c '
+import json, os, sys
+cfg = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", os.path.expanduser("~/.claude")), ".claude.json")
+try:
+    projects = json.load(open(cfg)).get("projects", {})
+except Exception:
+    sys.exit(0)
+sys.exit(0 if projects.get(sys.argv[1], {}).get("hasTrustDialogAccepted") else 1)
+' "$2" 2>/dev/null
+}
+
+# Start a background Claude session in the project's sandbox and return at
+# once. Needs no terminal, so other agents and scripts can call it. The
+# session runs under the sandbox's Claude daemon with Remote Control on
+# (managed settings), so it shows up in the Claude app as "SBX: <project>".
+cmd_bg() {
+    local project_dir="$1" name="$2" brief="$3"
+    if [[ "$brief" == "-" ]]; then
+        brief=$(cat)
+    fi
+    if [[ -z "${brief//[[:space:]]/}" ]]; then
+        echo "Error: sbx bg needs a brief (an argument, or - to read stdin)" >&2
+        exit 1
+    fi
+
+    local CONTAINER; local -a WORKDIR
+    ensure_sandbox "$project_dir" claude
+
+    # A background session cannot show the workspace trust prompt, and Claude
+    # refuses to start one in an untrusted folder. Say how to fix it in sbx
+    # terms instead of Claude's generic message.
+    if ! project_trusted "$CONTAINER" "$project_dir"; then
+        echo "Error: Claude in the sandbox does not trust $project_dir yet." >&2
+        echo "  Run sbx there once and accept the trust prompt, then retry:" >&2
+        echo "    cd $project_dir && sbx new" >&2
+        exit 1
+    fi
+
+    local -a name_args=()
+    [[ -n "$name" ]] && name_args=(-n "$name")
+
+    # Pass the brief and name as positional arguments, never through the
+    # command string, so quotes and newlines in the brief arrive intact.
+    docker exec ${WORKDIR[@]+"${WORKDIR[@]}"} "$CONTAINER" /bin/bash -lc \
+        'exec /home/agent/.local/bin/claude --dangerously-skip-permissions --bg "$@"' \
+        _ ${name_args[@]+"${name_args[@]}"} "$brief"
+
+    cat >&2 <<EOF
+
+Background session started in sandbox '$CONTAINER'.
+  Follow it:  the Claude app (Remote Control), or: cd $project_dir && sbx shell, then claude attach <id>
+  List them:  docker exec $CONTAINER /home/agent/.local/bin/claude agents --json
+The sandbox keeps running while a background session is active.
+EOF
+}
+
 cmd_launch() {
     local mode="$1" agent="$2"
     local project_dir
     project_dir=$(pwd -P) || { echo "Error: cannot resolve current directory" >&2; exit 1; }
 
-    local container
-    container=$(derive_container_name "$project_dir")
-
-    if container_running "$container"; then
-        echo "Attaching to running sandbox '$container'..."
-    elif container_exists "$container"; then
-        echo "Starting stopped sandbox '$container'..."
-        docker start "$container" >/dev/null
-    else
-        echo "Creating sandbox '$container' for $project_dir..."
-        "$AGENT_SANDBOX" start "$project_dir" -n "$container" --agent "$agent"
-    fi
-
-    # Block until egress is actually filtered. No-op once the marker exists,
-    # so the already-running and just-created paths cost nothing.
-    wait_for_firewall "$container"
-
-    # Workdir: the full-path mount (PROJECT_DIR), or the legacy /<basename>
-    # mount for containers created before PROJECT_DIR existed.
-    local proj_dir proj
-    proj_dir=$(docker exec "$container" printenv PROJECT_DIR 2>/dev/null || true)
-    if [[ -z "$proj_dir" ]]; then
-        proj=$(docker exec "$container" printenv PROJECT_NAME 2>/dev/null || true)
-        [[ -n "$proj" ]] && proj_dir="/$proj"
-    fi
-    local -a workdir=()
-    [[ -n "$proj_dir" ]] && workdir=(-w "$proj_dir")
+    local CONTAINER; local -a WORKDIR
+    ensure_sandbox "$project_dir" "$agent"
+    local container="$CONTAINER"
+    local -a workdir=(${WORKDIR[@]+"${WORKDIR[@]}"})
 
     if [[ "$mode" == "shell" ]]; then
         docker exec -it ${workdir[@]+"${workdir[@]}"} "$container" /bin/bash -l || true
@@ -228,6 +341,29 @@ main() {
             new)   mode="new"; shift ;;
             shell) mode="shell"; shift ;;
             list)  cmd_list; exit 0 ;;
+            bg)
+                shift
+                local name="" dir=""
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        -n|--name) name="${2:?--name requires a value}"; shift 2 ;;
+                        -C|--dir)  dir="${2:?--dir requires a value}"; shift 2 ;;
+                        --) shift; break ;;
+                        -) break ;;
+                        -*) echo "Unknown option for bg: $1" >&2; exit 1 ;;
+                        *) break ;;
+                    esac
+                done
+                if [[ $# -ne 1 ]]; then
+                    echo "Error: sbx bg takes one brief (quote it, or pass - for stdin)" >&2
+                    exit 1
+                fi
+                local project_dir
+                project_dir=$(cd "${dir:-.}" && pwd -P) \
+                    || { echo "Error: cannot resolve ${dir:-current directory}" >&2; exit 1; }
+                cmd_bg "$project_dir" "$name" "$1"
+                exit 0
+                ;;
             --agent) agent="${2:?--agent requires a value}"; shift 2 ;;
             -h|--help|help) usage; exit 0 ;;
             *) echo "Unknown argument: $1" >&2; usage >&2; exit 1 ;;
