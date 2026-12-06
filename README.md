@@ -158,6 +158,7 @@ sbx shell          # bash shell instead of claude
 sbx list           # all sandboxes: name, status, project path
 sbx --agent vibe   # another agent (claude is the default)
 sbx bg "<brief>"   # background claude session; returns at once
+sbx bg             # resume the latest conversation in the background
 sbx stop           # end background sessions, then stop the sandbox
 ```
 
@@ -191,6 +192,27 @@ cat brief.md | sbx bg -             # read the brief from stdin
 The command prints the session id. The session has Remote Control on, so it
 appears in the Claude app as `SBX: <project>`. You can also open it with
 `sbx shell` and then `claude attach <id>`.
+
+Without a brief, `sbx bg` resumes the project's latest conversation in the
+background, so you can carry on from the Claude app:
+
+```bash
+sbx bg          # resume the latest conversation, or start an empty session
+sbx bg --new    # always start an empty session
+```
+
+What happens depends on the latest conversation:
+
+| Latest conversation | `sbx bg` without a brief |
+|---|---|
+| None in this project | Starts an empty session. Prompt it from the Claude app. |
+| Closed | Resumes it under its own id. A former background session keeps its saved options, including its name, so `-n` is ignored. |
+| Already running in the background | Starts nothing and prints the session id. |
+| Open in an interactive `sbx` session | Asks whether to start a new empty session (the default), a copy of the conversation, or nothing. Without a terminal, it starts a new empty session. |
+
+A copy starts with the same history as the open session, and both can then
+edit the same files. The latest conversation is the one whose history was
+written last; a session that was never prompted has no history yet.
 
 Note the following:
 

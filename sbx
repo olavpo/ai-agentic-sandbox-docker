@@ -21,7 +21,7 @@ PROJECT_LABEL="agentic-sandbox-project"
 usage() {
     cat <<'USAGE'
 Usage: sbx [new|shell|list] [--agent NAME]
-       sbx bg [-n NAME] [-C DIR] BRIEF
+       sbx bg [-n NAME] [-C DIR] [--new] [BRIEF]
        sbx stop [-C DIR]
 
   sbx                Create-or-resume the sandbox for the current directory
@@ -35,6 +35,12 @@ Usage: sbx [new|shell|list] [--agent NAME]
                      BRIEF "-" reads the brief from stdin. -n sets the
                      session name; -C uses DIR instead of the current
                      directory. Prints the session id.
+  sbx bg             Without a brief: resume the project's latest
+                     conversation in the background, or start an empty
+                     session to prompt from the Claude app (Remote Control)
+                     when there is none. Asks first if the conversation is
+                     open in an interactive session. --new always starts
+                     an empty session.
   sbx stop           End the sandbox's background sessions (claude stop),
                      then stop the sandbox. Refuses while an interactive
                      session is attached. -C uses DIR.
@@ -325,18 +331,95 @@ os.replace(tmp, cfg)
 ' "$2"
 }
 
+# Pure helper (tested): from history file paths on stdin, newest first,
+# print the first conversation id (a UUID file name). Other files are
+# skipped.
+session_id_from_paths() {
+    local f
+    while IFS= read -r f; do
+        f=${f##*/}; f=${f%.jsonl}
+        if [[ "$f" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+            echo "$f"
+            return 0
+        fi
+    done
+    return 0
+}
+
+# Id of the project's most recently written conversation in the sandbox,
+# or nothing. A session that was never prompted has no history file yet.
+latest_session_id() {
+    docker exec "$1" sh -c '
+        d="$HOME/.claude/projects/$(printf %s "${PROJECT_DIR:-/$PROJECT_NAME}" | sed "s/[^A-Za-z0-9]/-/g")"
+        ls -t "$d"/*.jsonl 2>/dev/null || true
+    ' 2>/dev/null | session_id_from_paths || true
+}
+
+# `claude agents --json` in the sandbox: open sessions, interactive and
+# background (with --all, also finished background sessions). [] on error.
+sessions_json() {
+    local container="$1"; shift
+    docker exec "$container" /home/agent/.local/bin/claude agents --json "$@" 2>/dev/null || echo '[]'
+}
+
+# Pure helper (tested): find conversation $1 in `claude agents --json`
+# output on stdin. Prints "background <short id>", "interactive", or
+# nothing when it is not listed.
+session_in_json() {
+    python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit()
+for s in data:
+    if isinstance(s, dict) and s.get("sessionId") == sys.argv[1]:
+        kind = s.get("kind", "")
+        if kind == "background":
+            print(("background " + s.get("id", "")).strip())
+        else:
+            print(kind)
+        break
+' "$1" 2>/dev/null || true
+}
+
+# The latest conversation is open in an interactive session. Ask whether
+# to start a new empty session, a copy of the conversation, or nothing.
+# Prints new, copy or cancel. Without a terminal, picks new.
+ask_open_session() {
+    if [[ ! -t 0 || ! -t 2 ]]; then
+        echo "Conversation $1 is open in an interactive session: starting an empty session instead." >&2
+        echo new
+        return 0
+    fi
+    echo "Conversation $1 is open in an interactive sbx session." >&2
+    echo "  A copy starts with the same history; both sessions could then edit the same files." >&2
+    local answer=""
+    # End of input (Ctrl-D) cancels.
+    read -r -p "Start a new empty session, a copy, or cancel? [N/c/q] " answer || answer=q
+    case "$answer" in
+        ""|n|N|new)  echo new ;;
+        c|C|copy)    echo copy ;;
+        *)           echo cancel ;;
+    esac
+}
+
 # Start a background Claude session in the project's sandbox and return at
 # once. Needs no terminal, so other agents and scripts can call it. The
 # session runs under the sandbox's Claude daemon with Remote Control on
 # (managed settings), so it shows up in the Claude app as "SBX: <project>".
+#
+# With a brief, it starts a new session with that brief. Without one, it
+# resumes the project's latest conversation, or starts an empty session
+# (prompted later through Remote Control) when there is none or fresh=1.
 cmd_bg() {
-    local project_dir="$1" name="$2" brief="$3"
+    local project_dir="$1" name="$2" brief="$3" fresh="${4:-0}"
     if [[ "$brief" == "-" ]]; then
         brief=$(cat)
-    fi
-    if [[ -z "${brief//[[:space:]]/}" ]]; then
-        echo "Error: sbx bg needs a brief (an argument, or - to read stdin)" >&2
-        exit 1
+        if [[ -z "${brief//[[:space:]]/}" ]]; then
+            echo "Error: the brief on stdin is empty" >&2
+            exit 1
+        fi
     fi
 
     local CONTAINER; local -a WORKDIR
@@ -358,11 +441,52 @@ cmd_bg() {
     local -a name_args=()
     [[ -n "$name" ]] && name_args=(-n "$name")
 
+    # Arguments for claude. New sessions and resumed interactive sessions
+    # get --dangerously-skip-permissions, as sbx gives interactive sessions.
+    local -a claude_args=(--dangerously-skip-permissions --bg ${name_args[@]+"${name_args[@]}"})
+    if [[ -n "$brief" ]]; then
+        claude_args+=("$brief")
+    elif [[ "$fresh" != "1" ]]; then
+        local latest
+        latest=$(latest_session_id "$CONTAINER")
+        if [[ -z "$latest" ]]; then
+            echo "No earlier conversation in this project: starting an empty session." >&2
+        else
+            local active
+            active=$(sessions_json "$CONTAINER" | session_in_json "$latest")
+            case "$active" in
+                background\ *)
+                    echo "The latest conversation is already running in the background as ${active#background }." >&2
+                    echo "  Open it in the Claude app (Remote Control), or: sbx shell, then claude attach ${active#background }" >&2
+                    return 0
+                    ;;
+                interactive*)
+                    case "$(ask_open_session "${latest:0:8}")" in
+                        new)  ;;   # claude_args already start an empty session
+                        copy) claude_args+=(--resume "$latest") ;;
+                        *)    echo "Cancelled." >&2; return 0 ;;
+                    esac
+                    ;;
+                *)
+                    # A former background session keeps its saved options
+                    # (permission mode, name, model). Passing any flag makes
+                    # Claude start a copy instead, so resume it bare.
+                    if [[ "$(sessions_json "$CONTAINER" --all | session_in_json "$latest")" == background* ]]; then
+                        [[ -n "$name" ]] && echo "Note: -n ignored; a resumed background session keeps its name." >&2
+                        claude_args=(--bg)
+                    fi
+                    claude_args+=(--resume "$latest")
+                    echo "Resuming conversation ${latest:0:8} in the background." >&2
+                    ;;
+            esac
+        fi
+    fi
+
     # Pass the brief and name as positional arguments, never through the
     # command string, so quotes and newlines in the brief arrive intact.
     docker exec ${WORKDIR[@]+"${WORKDIR[@]}"} "$CONTAINER" /bin/bash -lc \
-        'exec /home/agent/.local/bin/claude --dangerously-skip-permissions --bg "$@"' \
-        _ ${name_args[@]+"${name_args[@]}"} "$brief"
+        'exec /home/agent/.local/bin/claude "$@"' \
+        _ "${claude_args[@]}"
 
     cat >&2 <<EOF
 
@@ -472,25 +596,30 @@ main() {
                 ;;
             bg)
                 shift
-                local name="" dir=""
+                local name="" dir="" fresh=0
                 while [[ $# -gt 0 ]]; do
                     case "$1" in
                         -n|--name) name="${2:?--name requires a value}"; shift 2 ;;
                         -C|--dir)  dir="${2:?--dir requires a value}"; shift 2 ;;
+                        --new)     fresh=1; shift ;;
                         --) shift; break ;;
                         -) break ;;
                         -*) echo "Unknown option for bg: $1" >&2; exit 1 ;;
                         *) break ;;
                     esac
                 done
-                if [[ $# -ne 1 ]]; then
-                    echo "Error: sbx bg takes one brief (quote it, or pass - for stdin)" >&2
+                if [[ $# -gt 1 ]]; then
+                    echo "Error: sbx bg takes at most one brief (quote it, or pass - for stdin)" >&2
+                    exit 1
+                fi
+                if [[ $# -eq 1 && -z "${1//[[:space:]]/}" ]]; then
+                    echo "Error: the brief is empty (leave it out to resume the latest conversation)" >&2
                     exit 1
                 fi
                 local project_dir
                 project_dir=$(cd "${dir:-.}" && pwd -P) \
                     || { echo "Error: cannot resolve ${dir:-current directory}" >&2; exit 1; }
-                cmd_bg "$project_dir" "$name" "$1"
+                cmd_bg "$project_dir" "$name" "${1:-}" "$fresh"
                 exit 0
                 ;;
             --agent) agent="${2:?--agent requires a value}"; shift 2 ;;

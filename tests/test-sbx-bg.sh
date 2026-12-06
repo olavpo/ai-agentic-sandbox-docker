@@ -41,6 +41,26 @@ assert_eq "ids of all bg sessions" "a1 a2 a3 a5" \
 assert_eq "no ids from empty list" "" "$(echo '[]' | bg_ids_in_json)"
 assert_eq "no ids from invalid json" "" "$(echo 'nope' | bg_ids_in_json)"
 
+# session_id_from_paths: newest-first `ls -t` output of a history folder.
+u1=68e53c5c-8e98-487a-9841-60a857ec8dd2
+u2=58de9d2d-faae-407d-b9cd-b369ff414e52
+assert_eq "newest uuid picked" "$u1" \
+    "$(printf '/h/p/%s.jsonl\n/h/p/%s.jsonl\n' "$u1" "$u2" | session_id_from_paths)"
+assert_eq "non-uuid files skipped" "$u2" \
+    "$(printf '/h/p/notes.jsonl\n/h/p/%s.jsonl\n' "$u2" | session_id_from_paths)"
+assert_eq "no files gives nothing" "" "$(printf '' | session_id_from_paths)"
+
+# session_in_json: shapes from `claude agents --json` (Claude Code 2.1.337).
+bg_open="{\"pid\":1,\"id\":\"68e53c5c\",\"kind\":\"background\",\"sessionId\":\"$u1\",\"state\":\"done\"}"
+ia_open="{\"pid\":2,\"kind\":\"interactive\",\"sessionId\":\"$u2\",\"status\":\"idle\"}"
+assert_eq "open background session" "background 68e53c5c" "$(echo "[$bg_open,$ia_open]" | session_in_json "$u1")"
+assert_eq "open interactive session" "interactive" "$(echo "[$bg_open,$ia_open]" | session_in_json "$u2")"
+assert_eq "session not listed" "" "$(echo "[$bg_open]" | session_in_json "$u2")"
+assert_eq "invalid json gives nothing" "" "$(echo 'nope' | session_in_json "$u1")"
+
+# ask_open_session without a terminal picks a new empty session.
+assert_eq "no terminal picks new" "new" "$(ask_open_session 58de9d2d </dev/null 2>/dev/null)"
+
 # count_interactive_ptys: ps output modelled on a sandbox with the entrypoint
 # (pts/0), a daemon holding PTYs, and optionally a person attached (pts/1).
 ps_idle='    1     0 pts/0    /bin/bash
@@ -57,8 +77,8 @@ assert_eq "attached person counted"  "2" "$(printf '%s\n' "$ps_attached" | count
 assert_eq "empty ps gives 0"         "0" "$(printf '' | count_interactive_ptys)"
 
 # Argument checks run before any docker call.
-out=$("$SBX" bg 2>&1); rc=$?
-assert_eq "bg without brief fails" "1" "$rc"
+out=$("$SBX" bg "  " 2>&1); rc=$?
+assert_eq "bg with empty brief fails" "1" "$rc"
 out=$("$SBX" bg one two 2>&1); rc=$?
 assert_eq "bg with two briefs fails" "1" "$rc"
 out=$("$SBX" bg --bogus x 2>&1); rc=$?
