@@ -70,7 +70,7 @@ else
     exit 1
 fi
 
-# --- Sandbox brief in ~/.claude/CLAUDE.md ---
+# --- Sandbox brief in ~/.claude/CLAUDE.md and ~/.vibe/AGENTS.md ---
 # ~/.claude is the `agentic-sandbox-claude` volume, shared by every claude
 # sandbox on the machine, so there is exactly ONE of these files and every
 # sandbox reads it. The block is rewritten on each boot, which means anything
@@ -113,10 +113,16 @@ strip_block() {
     rm -f "$tmp"
 }
 
-strip_block "$claude_md" "$start_marker" "$end_marker"
-strip_block "$claude_md" "$addendum_start" "$addendum_end"
+# The brief is assembled in a temp file, then written to each agent's
+# user-level instructions file: ~/.claude/CLAUDE.md for Claude and
+# ~/.vibe/AGENTS.md for vibe. Both live in shared config volumes, so the same
+# rule holds for both: write only what is true in every sandbox.
+vibe_md="$AGENT_HOME/.vibe/AGENTS.md"
+mkdir -p "$AGENT_HOME/.vibe"
+brief="/tmp/sandbox-brief.$$"
+: > "$brief"
 
-cat >> "$claude_md" <<'EOF'
+cat >> "$brief" <<'EOF'
 <!-- BEGIN agent-sandbox -->
 ## Sandbox environment
 
@@ -200,7 +206,7 @@ HTTPS only (SSH is not installed). `GITHUB_TOKEN`, when set, is the dedicated sa
 ### Filesystem
 
 - Your project is mounted at the same absolute path it has on the user's host (`$PROJECT_DIR`, the directory you start in).
-- Skills live under `~/.claude/skills/`. If a skill is missing, ask the user to run `agent-sandbox sync-skills push` outside the container. **Edits you make to a skill *inside* the sandbox don't persist** — `~/.claude/skills/` is synced from the host. Apply skill changes host-side (the masters), or they're lost on the next sync.
+- Skills live under `~/.claude/skills/` (Claude) and `~/.vibe/skills/` (vibe); both hold the same skills. If a skill is missing, ask the user to run `agent-sandbox sync-skills push` outside the container. **Edits you make to a skill *inside* the sandbox don't persist** — both folders are synced from the host. Apply skill changes host-side (the masters), or they're lost on the next sync.
 - You can write freely under `$PROJECT_DIR`, `/tmp`, and `~/`. The host filesystem outside the project mount is not accessible.
 - **Host-mounted `node_modules` may carry the wrong platform's native binaries** (the host is often macOS/arm64; this sandbox is Linux). Symptom: `MODULE_NOT_FOUND: @rollup/rollup-linux-*`, or esbuild/swc/sharp failing to load. Do NOT plain-`pnpm install` (it would strip the host's darwin binaries and break the host instead). For pnpm projects, declare both platforms in `pnpm-workspace.yaml` and reinstall:
 
@@ -245,7 +251,7 @@ EOF
 # exactly the failure this section exists to prevent. So describe both modes and
 # give the one-command test instead. Correct in every sandbox, no per-container
 # state, nothing to keep in sync.
-cat >> "$claude_md" <<'EOF'
+cat >> "$brief" <<'EOF'
 ### Permissions
 
 You run as the `agent` user. By default you have **no general sudo**. The user can opt a sandbox in when creating it (`--allow-sudo`), or grant sudo to a running sandbox until its next restart — so **check rather than assume**:
@@ -262,62 +268,63 @@ sudo -n true && echo "passwordless sudo" || echo "strict sudo"
 Resource limits: 8 GB RAM, 4 CPUs, 1 GB `/dev/shm`. Older sandboxes have Docker's 64 MB `/dev/shm` (check with `df -h /dev/shm`); there, launch Chromium with `--disable-dev-shm-usage` or it crashes with "Page crashed". The Docker VM's memory is shared with the broker's DHIS2 instances, so free memory can run out even when this container uses little.
 EOF
 
-cat >> "$claude_md" <<'EOF'
+cat >> "$brief" <<'EOF'
 <!-- END agent-sandbox -->
 EOF
 
-# --- Host-managed addendum ---
+# --- Write the brief and the host-managed addendum to each agent ---
 # agent-sandbox.sh bind-mounts a host file (default ~/.claude/sandbox-CLAUDE.md)
-# read-only at /mnt/host-claude-md. It is appended AFTER the block above, in its
-# own markers, so an older sandbox booting cannot strip it out of the shared
+# read-only at /mnt/host-claude-md. It is appended AFTER the brief, in its own
+# markers, so an older sandbox booting cannot strip it out of the shared
 # CLAUDE.md (see the note by the marker definitions). Re-read on every boot: edit
 # the host file, restart the sandbox, and the context follows. Absent mount is
-# the normal case for a fresh checkout, so stay quiet then — the strip above has
+# the normal case for a fresh checkout, so stay quiet then — the strip has
 # already removed any stale copy.
-if [[ -r /mnt/host-claude-md ]]; then
-    {
-        printf '\n%s\n' "$addendum_start"
-        cat /mnt/host-claude-md
-        printf '%s\n' "$addendum_end"
-    } >> "$claude_md"
-    echo "[entrypoint] Appended host CLAUDE.md addendum to $claude_md"
-fi
+write_brief() {
+    local target="$1"
+    strip_block "$target" "$start_marker" "$end_marker"
+    strip_block "$target" "$addendum_start" "$addendum_end"
+    cat "$brief" >> "$target"
+    if [[ -r /mnt/host-claude-md ]]; then
+        {
+            printf '\n%s\n' "$addendum_start"
+            cat /mnt/host-claude-md
+            printf '%s\n' "$addendum_end"
+        } >> "$target"
+        echo "[entrypoint] Appended host addendum to $target"
+    fi
+}
+write_brief "$claude_md"
+write_brief "$vibe_md"
+rm -f "$brief"
 
-# --- Install the chosen agent(s) on first run ---
-# agent-sandbox.sh sets AGENT_CHOICE to one of: claude (default), copilot,
-# vibe, all. The matching named volume is also mounted at /home/agent/.<agent>
-# so installs persist across container recreations.
+# --- Install the agents on first run ---
+# Every sandbox gets Claude Code and Mistral Vibe; agent-sandbox.sh mounts
+# both config volumes. AGENT_CHOICE copilot or all adds GitHub Copilot.
 AGENT_CHOICE="${AGENT_CHOICE:-claude}"
 
-case "$AGENT_CHOICE" in
-    claude|all)
-        if ! command -v claude &>/dev/null; then
-            echo "[entrypoint] Installing Claude Code..."
-            if ! curl -fsSL https://claude.ai/install.sh | bash; then
-                # No sudo: NPM_CONFIG_PREFIX points at an agent-writable dir,
-                # so this works in strict-sudo sandboxes too.
-                echo "[entrypoint] Native installer failed, trying npm fallback..."
-                npm install -g @anthropic-ai/claude-code \
-                    || echo "[entrypoint] WARNING: Claude Code install failed."
-            fi
-        fi
-        ;;
-esac
+if ! command -v claude &>/dev/null; then
+    echo "[entrypoint] Installing Claude Code..."
+    if ! curl -fsSL https://claude.ai/install.sh | bash; then
+        # No sudo: NPM_CONFIG_PREFIX points at an agent-writable dir,
+        # so this works in strict-sudo sandboxes too.
+        echo "[entrypoint] Native installer failed, trying npm fallback..."
+        npm install -g @anthropic-ai/claude-code \
+            || echo "[entrypoint] WARNING: Claude Code install failed."
+    fi
+fi
+
+if ! command -v vibe &>/dev/null && command -v uv &>/dev/null; then
+    echo "[entrypoint] Installing Mistral Vibe..."
+    uv tool install mistral-vibe \
+        || echo "[entrypoint] WARNING: Mistral Vibe install failed."
+fi
 
 case "$AGENT_CHOICE" in
     copilot|all)
         if ! command -v copilot &>/dev/null && command -v npm &>/dev/null; then
             echo "[entrypoint] Installing GitHub Copilot CLI..."
             npm install -g @github/copilot
-        fi
-        ;;
-esac
-
-case "$AGENT_CHOICE" in
-    vibe|all)
-        if ! command -v vibe &>/dev/null && command -v uv &>/dev/null; then
-            echo "[entrypoint] Installing Mistral Vibe..."
-            uv tool install mistral-vibe
         fi
         ;;
 esac
@@ -334,8 +341,7 @@ esac
 # SANDBOX_CLAUDE_MARKETPLACES is the matching list of marketplace sources to
 # register first. No plugins are installed by default; set
 # SANDBOX_CLAUDE_PLUGINS to install some.
-if [[ "$AGENT_CHOICE" == "claude" || "$AGENT_CHOICE" == "all" ]] \
-        && command -v claude &>/dev/null; then
+if command -v claude &>/dev/null; then
     marketplaces="${SANDBOX_CLAUDE_MARKETPLACES-anthropics/claude-plugins-official}"
     plugins="${SANDBOX_CLAUDE_PLUGINS-}"
     for mkt in $marketplaces; do

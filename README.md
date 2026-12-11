@@ -22,7 +22,8 @@ This repo currently uses the **Docker setup at the root** as the active path. A 
 - HTTPS-only git access (SSH disabled for security)
 - The project's `.git/config` and `.git/hooks` mounted read-only, so an agent cannot plant code that git runs on the host
 - Pre-published host port (`SANDBOX_HOST_PORT`) for agent-started servers the user wants to open in their browser
-- Optional session export: sandbox Claude Code transcripts mounted to one host directory, for host tools such as agentsview (see "Session export")
+- Claude Code and Mistral Vibe in every sandbox, set up the same way: config volume, sandbox brief, skills and session export (see "Choosing an agent")
+- Optional session export: sandbox Claude Code and vibe transcripts mounted to host directories, for host tools such as agentsview (see "Session export")
 - Joinable to user-defined Docker networks for reaching dev containers (DHIS2, etc.) by name
 - Optional DHIS2 instance broker integration: agents can create/reset/delete disposable `agent-*` DHIS2 test instances through a token-scoped HTTP API on the host (see "DHIS2 test instances")
 - Optional Android emulator testing: agents drive an emulator on the host through its adb server — install APKs, take screenshots, tap/swipe/type (see `android-testing.md`)
@@ -80,7 +81,7 @@ Commands:
 
 Options (for `start`):
   -n, --name <name>         Custom container name
-  --agent <name>            claude (default), copilot, vibe, or all
+  --agent <name>            claude (default), vibe, copilot, or all
   -e, --env <VAR=value>     Pass extra environment variables
   --network <name>          Attach to a Docker network (repeatable)
   -p, --port HOST:CONT      Publish an additional port (repeatable)
@@ -156,7 +157,7 @@ sbx                # create-or-resume "sbx-my-app", launch claude
 sbx new            # fresh claude session (no --continue)
 sbx shell          # bash shell instead of claude
 sbx list           # all sandboxes: name, status, project path
-sbx --agent vibe   # another agent (claude is the default)
+sbx --agent vibe   # launch vibe instead (--yolo; continues like claude)
 sbx bg "<brief>"   # background claude session; returns at once
 sbx bg             # resume the latest conversation in the background
 sbx stop           # end background sessions, then stop the sandbox
@@ -242,16 +243,24 @@ Management stays in `agent-sandbox` (`build`, `stop`, `remove`,
 
 ## Choosing an agent
 
-`--agent NAME` controls which AI coding agent gets installed and which config volume gets mounted. The image bundles the runtimes for all three (Python+uv, Node.js, npm), but only the chosen agent is actually installed at first container start and only its config volume is mounted.
+Every sandbox installs Claude Code and Mistral Vibe at first start and mounts both config volumes, so either agent can run in any sandbox. `--agent NAME` picks which one `sbx` launches. `--agent copilot` or `all` also installs GitHub Copilot and mounts its volume.
 
-| Agent | Install | Config volume mounted | Notes |
-|---|---|---|---|
-| `claude` (default) | `curl https://claude.ai/install.sh \| bash`, npm fallback | `agentic-sandbox-claude` → `~/.claude` | Default; most uses |
-| `copilot` | `npm install -g @github/copilot` | `agentic-sandbox-copilot` → `~/.copilot` | GitHub Copilot CLI |
-| `vibe` | `uv tool install mistral-vibe` | `agentic-sandbox-vibe` → `~/.vibe` | Mistral Vibe |
-| `all` | All three | All three | Backward-compat behavior |
+| Agent | Install | Config volume | Instructions file | Skills folder |
+|---|---|---|---|---|
+| `claude` (default) | `curl https://claude.ai/install.sh \| bash`, npm fallback | `agentic-sandbox-claude` → `~/.claude` | `~/.claude/CLAUDE.md` | `~/.claude/skills` |
+| `vibe` | `uv tool install mistral-vibe` | `agentic-sandbox-vibe` → `~/.vibe` | `~/.vibe/AGENTS.md` | `~/.vibe/skills` |
+| `copilot` | `npm install -g @github/copilot` | `agentic-sandbox-copilot` → `~/.copilot` | none | none |
 
-Each agent's auth/state lives in its named volume, so logging in once persists across all `--agent <same>` sandboxes. Switching agents between sessions doesn't lose state for the others — their volumes stay intact, just not mounted.
+Claude and vibe are set up the same way:
+
+- The entrypoint writes the same sandbox brief, plus the host addendum, to each agent's instructions file on every boot.
+- `agent-sandbox sync-skills push` copies the host skills to both skills folders.
+- `sbx` launches both without approval prompts (`claude --dangerously-skip-permissions`, `vibe --yolo`) and continues the project's last session unless you run `sbx new`.
+- Session export works for both (see "Session export").
+
+Two things stay Claude-only: the per-project background-session volumes and the marketplace plugins. Vibe has no equivalent of either.
+
+Containers created before this change have only the Claude volume, and `sbx --agent vibe` warns about it. Copy any vibe sessions out of such a container first (see "Session export"), then remove it and run `sbx` again.
 
 ## Networking and host-visible ports
 
@@ -350,7 +359,7 @@ agent-sandbox start ~/Repos/my-app --host-network
 
 ## Agent Authentication
 
-Each agent's auth lives in its named Docker volume. Log in once from any sandbox using that agent and it persists across all subsequent sandboxes with the same `--agent` choice.
+Each agent's auth lives in its named Docker volume. Log in once from any sandbox and it persists across all later sandboxes.
 
 | Agent | `--agent` | Login command | Config volume |
 |---|---|---|---|
@@ -389,7 +398,14 @@ After starting a new sandbox, run `agent-sandbox sync-skills push` to populate i
 
 ## Session export
 
-Sandbox Claude Code sessions live in the shared `agentic-sandbox-claude` volume, inside the Docker VM, where host tools cannot read them. Session export bind-mounts one host directory over `~/.claude/projects` in every Claude sandbox. Only the session transcripts leave the volume. Credentials, settings and skills stay in it.
+Sandbox sessions live in the shared config volumes, inside the Docker VM, where host tools cannot read them. Session export bind-mounts host directories over the session folders in every sandbox:
+
+| Agent | Folder in the sandbox | Host directory | Setting in `.env` |
+|---|---|---|---|
+| Claude Code | `~/.claude/projects` | `~/.agent-sessions/sandbox` | `SANDBOX_SESSIONS_DIR` |
+| Mistral Vibe | `~/.vibe/logs/session` | `~/.agent-sessions/sandbox-vibe` | `SANDBOX_VIBE_SESSIONS_DIR` |
+
+Only the session transcripts leave the volumes. Credentials, settings and skills stay in them.
 
 Use it to search or archive sandbox sessions on the host, for example with [agentsview](https://github.com/kenn-io/agentsview).
 
@@ -397,7 +413,7 @@ Use it to search or archive sandbox sessions on the host, for example with [agen
 
 > **Warning:** a new mount hides the sessions already in the volume. Run the export command before you start any sandbox with export turned on.
 
-1. Copy the existing sessions to the host. This also creates the export directory, which turns the mount on:
+1. Copy the existing sessions to the host. This also creates the export directories, which turns the mounts on:
 
    ```bash
    agent-sandbox export-sessions
@@ -410,24 +426,31 @@ Use it to search or archive sandbox sessions on the host, for example with [agen
    cd <project> && sbx
    ```
 
-The export directory is `~/.agent-sessions/sandbox`. Set `SANDBOX_SESSIONS_DIR` (absolute path) in `.env` to use another one. The mount is active only when the directory exists. Delete the directory to turn export off.
+Each mount is active only when its host directory exists. Delete a directory to turn its export off. Settings in `.env` must be absolute paths.
 
-`export-sessions` never overwrites a file on the host, so you can run it again at any time.
+`export-sessions` never overwrites a file on the host, so you can run it again at any time. It copies from the config volumes only. A container created without the vibe volume keeps its vibe sessions in the container itself; copy them with:
+
+```bash
+docker cp <container>:/home/agent/.vibe/logs/session/unified ~/.agent-sessions/sandbox-vibe/
+```
 
 The project is mounted at its host path, so each project's session folder has the same name in the sandbox and on the host.
 
 ### Read the sessions with agentsview
 
-Run agentsview on the host, not in a sandbox. Add the export directory to `~/.agentsview/config.toml`:
+Run agentsview on the host, not in a sandbox. Add the export directories to `~/.agentsview/config.toml`:
 
 ```toml
 disable_update_check = true
 
 [agents.claude]
 dirs = ["~/.claude/projects", "~/.agent-sessions/sandbox"]
+
+[agents.vibe]
+dirs = ["~/.vibe/logs/session", "~/.agent-sessions/sandbox-vibe"]
 ```
 
-A non-empty `dirs` list replaces the default, so keep `~/.claude/projects` in it. Cowork sessions are read from their default macOS location without extra configuration.
+A non-empty `dirs` list replaces the default, so keep each agent's default folder in it. Cowork sessions are read from their default macOS location without extra configuration.
 
 ## Background sessions
 
@@ -520,8 +543,8 @@ These are properties of the design rather than bugs; know them when deciding wha
 - **The allowlist is by IP address, not hostname.** `init-firewall.sh` resolves each allowed domain once (and every 300 s) and allows the resulting IPs. Several allowed hosts sit on shared infrastructure — CloudFront (`releases.dhis2.org`, `docs.dhis2.org`), Google (`dl.google.com`, `maven.google.com`, `proxy.golang.org`, `sum.golang.org`, and `storage.googleapis.com`, which the Go proxy redirects to and which serves every Google Cloud Storage bucket, so a signed upload URL is an open exfiltration path), `sentry.io`, and GitHub's web, API and git ranges (which serve every repo, gist and account on `github.com`, so an agent holding any token can push data to a repo of its choosing). Anything else served from the same IPs is reachable too, so a determined agent can still reach attacker-controlled content or exfiltrate data through those providers. The firewall stops accidental and casual egress and makes injected-prompt exfiltration much harder; it is not an airtight data boundary. Closing that gap would need an HTTPS proxy that filters on SNI/hostname.
 - **No Docker access, on purpose.** Mounting the Docker socket would hand the agent root on the Docker VM and the ability to start containers outside the egress firewall (including `docker build` steps, whose `RUN`s get unfiltered network). Build and test images on the host; for a DHIS2 instance, use the broker.
 - **DNS lookups are forwarded upstream.** DNS is pinned to the container's own resolver, but that resolver is recursive, so data can still leave encoded in lookups of an attacker's domain (see "Networking and host-visible ports").
-- **Session export gives the agent a writable host directory.** With session export on, every Claude sandbox can write to `~/.agent-sessions/sandbox`, and host tools such as agentsview parse those files. A hostile agent could plant files crafted to attack such a tool, or fill the disk. Nothing in that directory is executed by the sandbox setup itself. Delete the directory to turn export off.
-- **Config volumes are shared across sandboxes.** Every claude sandbox mounts the same `agentic-sandbox-claude` volume at `~/.claude` — that is what makes "log in once" work. It also means an agent in one project can change what agents in every other project run: `settings.json` (including hooks, which execute commands), `CLAUDE.md`, installed skills and plugins, and the stored OAuth credentials. A prompt injection picked up in one repo can therefore persist into the others. The entrypoint rewrites only its own marked block of `CLAUDE.md` on each boot; nothing resets the rest. If a sandbox may have been exposed to hostile content, inspect `settings.json` and `skills/` in the volume, or run `agent-sandbox reset-config` and log in again. The same applies to the `gh`, `copilot` and `vibe` volumes.
+- **Session export gives the agent a writable host directory.** With session export on, every sandbox can write to `~/.agent-sessions/sandbox` and `~/.agent-sessions/sandbox-vibe`, and host tools such as agentsview parse those files. A hostile agent could plant files crafted to attack such a tool, or fill the disk. Nothing in that directory is executed by the sandbox setup itself. Delete the directory to turn export off.
+- **Config volumes are shared across sandboxes.** Every sandbox mounts the same `agentic-sandbox-claude` volume at `~/.claude` — that is what makes "log in once" work. It also means an agent in one project can change what agents in every other project run: `settings.json` (including hooks, which execute commands), `CLAUDE.md`, installed skills and plugins, and the stored OAuth credentials. A prompt injection picked up in one repo can therefore persist into the others. The entrypoint rewrites only its own marked block of `CLAUDE.md` on each boot; nothing resets the rest. If a sandbox may have been exposed to hostile content, inspect `settings.json` and `skills/` in the volume, or run `agent-sandbox reset-config` and log in again. The same applies to the `gh`, `copilot` and `vibe` volumes; for vibe, check `config.toml`, `AGENTS.md`, `agents/` and `skills/`.
 
 ### Read-only base image
 

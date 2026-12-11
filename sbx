@@ -25,9 +25,9 @@ Usage: sbx [new|shell|list] [--agent NAME]
        sbx stop [-C DIR]
 
   sbx                Create-or-resume the sandbox for the current directory
-                     and launch claude (continues the previous session when
-                     one exists).
-  sbx new            Same, but start a fresh claude session (no --continue).
+                     and launch claude, or the agent named by --agent
+                     (continues the previous session when one exists).
+  sbx new            Same, but start a fresh session (no --continue).
   sbx shell          Same, but open a bash shell instead of claude.
   sbx list           List all sandboxes with their project paths.
   sbx bg BRIEF       Start a background claude session with BRIEF as its
@@ -46,7 +46,8 @@ Usage: sbx [new|shell|list] [--agent NAME]
                      session is attached. -C uses DIR.
 
 Options:
-  --agent NAME       claude (default), copilot, or vibe.
+  --agent NAME       claude (default), vibe, or copilot. Every sandbox has
+                     claude and vibe; both run without approval prompts.
 
 Sandboxes are named after the project directory (~/Repos/my-app →
 sbx-my-app). When the last interactive session exits, the sandbox is
@@ -156,7 +157,21 @@ has_claude_history() {
     ' 2>/dev/null
 }
 
+# True when vibe in the container has a session that started in the
+# project. Vibe keeps one folder per session under
+# ~/.vibe/logs/session/unified/, with the start folder in meta.json.
+has_vibe_history() {
+    local container="$1"
+    docker exec "$container" sh -c '
+        d="${PROJECT_DIR:-/$PROJECT_NAME}"
+        grep -lsF "\"origin_directory\": \"$d\"" "$HOME"/.vibe/logs/session/unified/*/meta.json \
+            | grep -q .
+    ' 2>/dev/null
+}
+
 # The command line to exec inside the container for the chosen agent/mode.
+# Claude and vibe run the same way: no approval prompts (the container is
+# the boundary), and the default mode continues the project's last session.
 agent_command() {
     local agent="$1" mode="$2" container="$3"
     case "$agent" in
@@ -167,9 +182,29 @@ agent_command() {
             fi
             echo "$cmd"
             ;;
-        vibe)    echo "/home/agent/.local/bin/vibe" ;;
+        vibe)
+            local cmd="/home/agent/.local/bin/vibe --yolo"
+            if [[ "$mode" == "default" ]] && has_vibe_history "$container"; then
+                cmd="$cmd --continue"
+            fi
+            echo "$cmd"
+            ;;
         copilot) echo "copilot" ;;
     esac
+}
+
+# Containers created before every sandbox got both agents mount no vibe
+# volume: vibe there has no brief, no skills, and its sessions live only in
+# the container. Mounts are fixed at creation, so the fix is to recreate.
+warn_if_no_vibe_volume() {
+    local container="$1"
+    if ! docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$container" \
+            | grep -qx /home/agent/.vibe; then
+        echo "Note: '$container' was created without the vibe config volume, so vibe" >&2
+        echo "  has no sandbox brief or skills here and its sessions stay in the container." >&2
+        echo "  To fix: copy any sessions out (agent-sandbox export-sessions does not reach" >&2
+        echo "  them), then: agent-sandbox remove $container; sbx --agent vibe" >&2
+    fi
 }
 
 # Stop the sandbox when ours was the last interactive session. Each
@@ -559,6 +594,7 @@ cmd_launch() {
     if [[ "$mode" == "shell" ]]; then
         docker exec -it ${workdir[@]+"${workdir[@]}"} "$container" /bin/bash -l || true
     else
+        [[ "$agent" == "vibe" ]] && warn_if_no_vibe_volume "$container"
         local run_cmd
         run_cmd=$(agent_command "$agent" "$mode" "$container")
         docker exec -it ${workdir[@]+"${workdir[@]}"} "$container" /bin/bash -lc "exec $run_cmd" || true

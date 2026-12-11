@@ -29,9 +29,11 @@ Commands:
                          sandbox until its next restart. No argument: show the
                          current state.
   reset-config           Wipe all agent config volumes (auth, settings, skills)
-  export-sessions        Copy Claude Code sessions from the shared volume to
-                         the host export directory (SANDBOX_SESSIONS_DIR,
-                         default ~/.agent-sessions/sandbox). Never overwrites.
+  export-sessions        Copy Claude and vibe sessions from the shared volumes
+                         to the host export directories (SANDBOX_SESSIONS_DIR,
+                         default ~/.agent-sessions/sandbox, and
+                         SANDBOX_VIBE_SESSIONS_DIR, default
+                         ~/.agent-sessions/sandbox-vibe). Never overwrites.
   list                   List running sandboxes
   build                  Rebuild the sandbox image
   extend <dockerfile>    Build a custom image extending the base sandbox
@@ -41,9 +43,9 @@ Options for `start`:
   -n, --name NAME        Container name (default: sbx-<project dir name>, as sbx uses).
                          An existing container is resumed only if it mounts the
                          same project directory.
-  --agent NAME           Which agent to install/mount: claude (default), copilot,
-                         vibe, or all. Only the chosen agent's config volume is
-                         mounted; only that agent is installed at first start.
+  --agent NAME           claude (default), vibe, copilot, or all. Every sandbox
+                         installs Claude and vibe and mounts both config
+                         volumes; copilot or all adds Copilot.
   -e, --env KEY=VAL      Pass extra environment variable (repeatable)
   --network NAME         Attach to an *additional* Docker network (repeatable).
                          The sandbox is already on `dev-net` by default; use this
@@ -79,9 +81,8 @@ Options for `start`:
                          git in the project.
 
 Examples:
-  agent-sandbox start ~/projects/my-app
-  agent-sandbox start ~/projects/my-app --agent vibe       # only Mistral Vibe
-  agent-sandbox start ~/projects/my-app --agent all        # all three agents
+  agent-sandbox start ~/projects/my-app                    # Claude and vibe
+  agent-sandbox start ~/projects/my-app --agent all        # adds Copilot
   agent-sandbox start ~/projects/my-app -n my-sandbox -e MY_VAR=hello
   agent-sandbox start ~/projects/dhis2-app --network dev-net
   agent-sandbox start ~/projects/my-app -p 5173:5173
@@ -377,6 +378,7 @@ cmd_start() {
     # .git/modules, and worktrees (`.git` is a file; their git dir lives
     # outside the mount, so git does not work in the sandbox anyway).
     local sessions_active=""
+    local vibe_sessions_active=""
     local git_meta_protected=""
     if $protect_git_meta && [[ -d "$project_dir/.git" ]]; then
         mkdir -p "$project_dir/.git/hooks"
@@ -391,19 +393,18 @@ cmd_start() {
         # gh config is generic (git auth); always mount it.
         volumes+=(-v "${VOLUME_PREFIX}-gh:/home/agent/.config/gh")
 
-        # Mount only the chosen agent's config volume. Each is a named volume
-        # so the auth/state persists across sandbox restarts even though it's
-        # only mounted in sessions that need it.
-        case "$agent_choice" in
-            claude|all)
-                volumes+=(-v "${VOLUME_PREFIX}-claude:/home/agent/.claude")
-                # Per-project background-session state over the shared
-                # volume; see prepare_claude_bg_volumes.
-                prepare_claude_bg_volumes "$project_dir"
-                volumes+=(-v "$(claude_bg_volume "$project_dir" jobs):/home/agent/.claude/jobs")
-                volumes+=(-v "$(claude_bg_volume "$project_dir" daemon):/home/agent/.claude/daemon")
-                ;;
-        esac
+        # Every sandbox gets Claude and vibe, so both config volumes are
+        # always mounted: an agent started later in the same container then
+        # finds its auth, settings, brief and skills. Copilot is opt-in. Each
+        # is a named volume, shared by all sandboxes, so auth and state
+        # persist across sandbox restarts.
+        volumes+=(-v "${VOLUME_PREFIX}-claude:/home/agent/.claude")
+        # Per-project background-session state over the shared volume; see
+        # prepare_claude_bg_volumes.
+        prepare_claude_bg_volumes "$project_dir"
+        volumes+=(-v "$(claude_bg_volume "$project_dir" jobs):/home/agent/.claude/jobs")
+        volumes+=(-v "$(claude_bg_volume "$project_dir" daemon):/home/agent/.claude/daemon")
+        volumes+=(-v "${VOLUME_PREFIX}-vibe:/home/agent/.vibe")
 
         # --- Claude Code session export ---
         # Bind-mount one host directory over ~/.claude/projects (the session
@@ -415,21 +416,22 @@ cmd_start() {
         # Active only when the host directory exists, like the lessons dir.
         # A directory mount survives what broke the CLAUDE.md file mount
         # (replacement by rename), as long as nothing removes `projects` itself.
-        case "$agent_choice" in
-            claude|all)
-                local sessions_dir
-                sessions_dir="$(sessions_export_dir)"
-                if [[ -d "$sessions_dir" ]]; then
-                    volumes+=(-v "$sessions_dir:/home/agent/.claude/projects")
-                    sessions_active="$sessions_dir"
-                fi
-                ;;
-        esac
+        local sessions_dir
+        sessions_dir="$(sessions_export_dir)"
+        if [[ -d "$sessions_dir" ]]; then
+            volumes+=(-v "$sessions_dir:/home/agent/.claude/projects")
+            sessions_active="$sessions_dir"
+        fi
+        # The same for vibe: its session store is ~/.vibe/logs/session
+        # (the `unified/<session-id>/` folders), which agentsview reads.
+        local vibe_sessions_dir
+        vibe_sessions_dir="$(vibe_sessions_export_dir)"
+        if [[ -d "$vibe_sessions_dir" ]]; then
+            volumes+=(-v "$vibe_sessions_dir:/home/agent/.vibe/logs/session")
+            vibe_sessions_active="$vibe_sessions_dir"
+        fi
         case "$agent_choice" in
             copilot|all) volumes+=(-v "${VOLUME_PREFIX}-copilot:/home/agent/.copilot") ;;
-        esac
-        case "$agent_choice" in
-            vibe|all) volumes+=(-v "${VOLUME_PREFIX}-vibe:/home/agent/.vibe") ;;
         esac
     fi
 
@@ -629,7 +631,10 @@ cmd_start() {
 
     echo "Starting sandbox '$container_name'..."
     echo "  Project: $project_dir (mounted at the same path in the container)"
-    echo "  Agent: $agent_choice"
+    case "$agent_choice" in
+        copilot|all) echo "  Agents: claude, vibe, copilot" ;;
+        *)           echo "  Agents: claude, vibe" ;;
+    esac
     $mount_config && echo "  Agent configs: named volumes (isolated)"
     if $host_network; then
         echo "  Network: host (firewall disabled)"
@@ -647,9 +652,8 @@ cmd_start() {
     echo "  Hostname: $sandbox_hostname"
     [[ -n "$lessons_active" ]] && echo "  Lessons: $lessons_active -> /mnt/lessons (read-write)"
     [[ -n "$sessions_active" ]] && echo "  Claude sessions: $sessions_active -> ~/.claude/projects (read-write)"
-    case "$agent_choice" in
-        claude|all) echo "  Claude background sessions: per project (~/.claude/jobs and ~/.claude/daemon)" ;;
-    esac
+    [[ -n "$vibe_sessions_active" ]] && echo "  Vibe sessions: $vibe_sessions_active -> ~/.vibe/logs/session (read-write)"
+    echo "  Claude background sessions: per project (~/.claude/jobs and ~/.claude/daemon)"
     if [[ -n "$git_meta_protected" ]]; then
         echo "  Git metadata: .git/config and .git/hooks read-only (--writable-git-meta to allow writes)"
     fi
@@ -689,23 +693,27 @@ cmd_start() {
     # Wait for the firewall before anything attaches.
     wait_for_firewall "$container_name"
 
-    # Wait for the chosen agent to be installed. The entrypoint installs
-    # whichever agent matches AGENT_CHOICE; we wait for its binary on PATH.
-    local check_bin
+    # Wait for the agents to be installed. The entrypoint installs Claude and
+    # vibe in every sandbox, plus Copilot for --agent copilot|all; we wait for
+    # their binaries on PATH.
+    local check_bins="claude vibe"
     case "$agent_choice" in
-        claude|all) check_bin="claude" ;;
-        copilot)    check_bin="copilot" ;;
-        vibe)       check_bin="vibe" ;;
-        *)          check_bin="claude" ;;
+        copilot|all) check_bins="$check_bins copilot" ;;
     esac
-    echo -n "Installing agent ($agent_choice)..."
+    # One `command -v` per binary: given several names, `command -v`
+    # succeeds when any one of them is found.
+    local check_cmd="" bin
+    for bin in $check_bins; do
+        check_cmd+="${check_cmd:+ && }command -v $bin"
+    done
+    echo -n "Installing agents ($check_bins)..."
     # The Claude Code binary is about 385 MB; on a 1 MB/s link the download
     # alone takes over 6 minutes.
     local max_wait=900
     local waited=0
     local installed=false
     while [[ $waited -lt $max_wait ]]; do
-        if docker exec "$container_name" bash -l -c "command -v $check_bin" &>/dev/null; then
+        if docker exec "$container_name" bash -l -c "$check_cmd" &>/dev/null; then
             installed=true
             break
         fi
@@ -722,19 +730,18 @@ cmd_start() {
         echo "  docker exec $container_name ls /home/agent/.local/bin"
     fi
 
-    # Auto-sync host skills into the sandbox if it's a claude-capable one and
-    # the container's skills dir is empty. The agentic-sandbox-claude volume
-    # is shared across all claude sandboxes, so this naturally only runs once
-    # per machine — subsequent claude sandboxes inherit skills from the
-    # already-populated volume.
-    if [[ "$agent_choice" == "claude" || "$agent_choice" == "all" ]] \
-            && [[ -d "$HOME/.claude/skills" ]] \
-            && $installed; then
-        local container_skill_count
-        container_skill_count=$(docker exec "$container_name" sh -c \
-            'find /home/agent/.claude/skills -mindepth 1 -maxdepth 1 2>/dev/null | wc -l' \
+    # Auto-sync host skills into the sandbox if either agent's skills dir is
+    # empty. The config volumes are shared across all sandboxes, so this
+    # naturally only runs once per machine — later sandboxes inherit skills
+    # from the already-populated volumes.
+    if [[ -d "$HOME/.claude/skills" ]] && $installed; then
+        local skills_populated
+        skills_populated=$(docker exec "$container_name" sh -c '
+            c=$(find /home/agent/.claude/skills -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
+            v=$(find /home/agent/.vibe/skills -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
+            [ "$c" -gt 0 ] && [ "$v" -gt 0 ] && echo 1 || echo 0' \
             2>/dev/null | tr -d ' ')
-        if [[ "$container_skill_count" == "0" ]]; then
+        if [[ "$skills_populated" == "0" ]]; then
             echo "Syncing host skills into sandbox..."
             cmd_sync_skills "$container_name" push >/dev/null 2>&1 || \
                 echo "  (skill sync failed; run 'agent-sandbox sync-skills push' manually)"
@@ -950,35 +957,46 @@ sessions_export_dir() {
     printf '%s' "${SANDBOX_SESSIONS_DIR:-$HOME/.agent-sessions/sandbox}"
 }
 
-# One-off (repeatable) copy of the sessions already in the shared claude volume
-# to the host export directory. Needed once: the bind mount hides whatever the
-# volume holds under ~/.claude/projects. Never overwrites a file on the host.
+# Host directory that receives sandbox vibe sessions.
+vibe_sessions_export_dir() {
+    printf '%s' "${SANDBOX_VIBE_SESSIONS_DIR:-$HOME/.agent-sessions/sandbox-vibe}"
+}
+
+# One-off (repeatable) copy of the sessions already in the shared config
+# volumes to the host export directories. Needed once: the bind mounts hide
+# whatever the volumes hold under ~/.claude/projects and ~/.vibe/logs/session.
+# Never overwrites a file on the host.
 cmd_export_sessions() {
-    local dest
-    dest="$(sessions_export_dir)"
+    _export_volume_sessions claude projects "$(sessions_export_dir)" SANDBOX_SESSIONS_DIR
+    _export_volume_sessions vibe logs/session "$(vibe_sessions_export_dir)" SANDBOX_VIBE_SESSIONS_DIR
+    echo "Sandboxes created from now on write sessions to the host."
+    echo "Existing sandboxes keep their old mounts: remove and start them again"
+    echo "(agent-sandbox remove <container>; sbx) to switch them over."
+}
+
+# <volume suffix> <session path in the volume> <host dir> <env var name>
+_export_volume_sessions() {
+    local vol="${VOLUME_PREFIX}-$1" src="$2" dest="$3" var="$4"
     if [[ "$dest" != /* ]]; then
-        echo "SANDBOX_SESSIONS_DIR must be an absolute path (got: $dest)" >&2
+        echo "$var must be an absolute path (got: $dest)" >&2
         exit 1
     fi
-    if ! docker volume inspect "${VOLUME_PREFIX}-claude" &>/dev/null; then
-        echo "Volume ${VOLUME_PREFIX}-claude does not exist; nothing to export."
+    if ! docker volume inspect "$vol" &>/dev/null; then
+        echo "Volume $vol does not exist; no $1 sessions to export."
         return
     fi
     mkdir -p "$dest"
-    echo "Copying sessions from ${VOLUME_PREFIX}-claude to $dest ..."
+    echo "Copying $1 sessions from $vol to $dest ..."
     # No network, volume read-only, the image's entrypoint (firewall) skipped.
     # --update=none: keep the host copy when both exist.
     docker run --rm --network none --user "$AGENT_USER" --entrypoint bash \
-        -v "${VOLUME_PREFIX}-claude:/src:ro" \
+        -v "$vol:/src:ro" \
         -v "$dest:/dst" \
         "$IMAGE_NAME" -c '
-            if [[ ! -d /src/projects ]]; then echo "No sessions in the volume."; exit 0; fi
-            cp -a --update=none /src/projects/. /dst/
-            echo "Project folders on the host: $(find /dst -mindepth 1 -maxdepth 1 -type d | wc -l)"
-        '
-    echo "Done. Sandboxes created from now on write sessions to $dest."
-    echo "Existing sandboxes keep their old mounts: remove and start them again"
-    echo "(agent-sandbox remove <container>; sbx) to switch them over."
+            if [[ ! -d "/src/$1" ]]; then echo "  No sessions in the volume."; exit 0; fi
+            cp -a --update=none "/src/$1/." /dst/
+            echo "  Folders on the host: $(find /dst -mindepth 1 -maxdepth 1 -type d | wc -l)"
+        ' _ "$src"
 }
 
 cmd_reset_config() {
@@ -1077,11 +1095,15 @@ cmd_sync_skills() {
         exit 1
     fi
 
-    # Ensure container skills dir exists
-    docker exec "$container_name" mkdir -p "$container_skills_dir"
+    # Ensure the container skills dirs exist. Claude's dir is the reference
+    # for the status and for pull; push writes the same skills to both, so
+    # vibe sees what Claude sees.
+    local vibe_skills_dir="/home/agent/.vibe/skills"
+    docker exec "$container_name" mkdir -p "$container_skills_dir" "$vibe_skills_dir"
 
     if [[ "$direction" == "push" ]]; then
         _sync_push "$container_name" "$container_skills_dir" "$host_skills_dir"
+        _sync_push "$container_name" "$vibe_skills_dir" "$host_skills_dir"
         return
     elif [[ "$direction" == "pull" ]]; then
         _sync_pull "$container_name" "$container_skills_dir" "$host_skills_dir"
@@ -1137,10 +1159,14 @@ cmd_sync_skills() {
     echo "Options: [p]ush host→container, pu[l]l container→host, [b]oth, [s]kip"
     read -rp "Choice: " choice
     case "$choice" in
-        p|P) _sync_push "$container_name" "$container_skills_dir" "$host_skills_dir" ;;
+        p|P)
+            _sync_push "$container_name" "$container_skills_dir" "$host_skills_dir"
+            _sync_push "$container_name" "$vibe_skills_dir" "$host_skills_dir"
+            ;;
         l|L) _sync_pull "$container_name" "$container_skills_dir" "$host_skills_dir" ;;
         b|B)
             _sync_push "$container_name" "$container_skills_dir" "$host_skills_dir"
+            _sync_push "$container_name" "$vibe_skills_dir" "$host_skills_dir"
             _sync_pull "$container_name" "$container_skills_dir" "$host_skills_dir"
             ;;
         *) echo "Skipped." ;;
@@ -1205,7 +1231,7 @@ _sync_push() {
     docker cp "$tmpdir/." "$container_name:$container_dir/"
     # Fix ownership (needs sudo since container runs as non-root)
     docker exec -u root "$container_name" chown -R agent:agent "$container_dir"
-    echo "Pushed $count skills to container."
+    echo "Pushed $count skills to $container_dir."
 }
 
 # Pull container skills → host

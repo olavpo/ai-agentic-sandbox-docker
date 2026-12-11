@@ -178,9 +178,10 @@ ENV CLAUDE_CODE_DISABLE_MOUSE_CLICKS=1
 ENV NPM_CONFIG_PREFIX="/home/$USERNAME/.npm-global"
 
 # Create workspace and config directories
-RUN mkdir -p /workspaces /home/$USERNAME/.claude/skills /home/$USERNAME/.config/gh /home/$USERNAME/.copilot /home/$USERNAME/.vibe /home/$USERNAME/.npm-global/bin
+RUN mkdir -p /workspaces /home/$USERNAME/.claude/skills /home/$USERNAME/.config/gh /home/$USERNAME/.copilot /home/$USERNAME/.vibe/logs/session /home/$USERNAME/.vibe/skills /home/$USERNAME/.npm-global/bin
 RUN echo 'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"' | tee -a /home/$USERNAME/.bashrc /home/$USERNAME/.profile \
-    && echo 'alias claude="claude --dangerously-skip-permissions"' | tee -a /home/$USERNAME/.bashrc /home/$USERNAME/.profile
+    && echo 'alias claude="claude --dangerously-skip-permissions"' | tee -a /home/$USERNAME/.bashrc /home/$USERNAME/.profile \
+    && echo 'alias vibe="vibe --yolo"' | tee -a /home/$USERNAME/.bashrc /home/$USERNAME/.profile
 RUN chown -R $USERNAME:$USERNAME /workspaces /home/$USERNAME/.claude /home/$USERNAME/.config /home/$USERNAME/.copilot /home/$USERNAME/.vibe /home/$USERNAME/.npm-global
 
 WORKDIR /tmp
