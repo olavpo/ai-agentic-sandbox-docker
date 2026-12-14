@@ -8,8 +8,10 @@
 #
 # Without --sandbox the session runs on the host (claude --bg), under the
 # host's own Claude settings and sandbox. With --sandbox it runs in the
-# project's Docker sandbox (sbx bg --new). A file argument means its folder.
-# Every run starts a new, empty session; prompt it from the Claude app.
+# project's Docker sandbox (sbx bg). A file argument means its folder.
+# Both continue the folder's latest conversation, or start an empty session
+# when there is none or the latest one is open elsewhere. A host run marks
+# the folder as trusted first, as a background session cannot ask.
 
 set -uo pipefail
 
@@ -42,17 +44,105 @@ ensure_docker() {
     return 1
 }
 
+CLAUDE_JSON="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+
+# Record the workspace trust prompt as accepted for DIR, as answering it in
+# an interactive session would. A background session cannot show the prompt
+# and refuses to start in an untrusted folder; choosing the Quick Action on
+# a folder is the decision to trust it. Writes atomically; prints nothing
+# and changes nothing when DIR is already trusted.
+trust_folder() {
+    python3 - "$CLAUDE_JSON" "$1" <<'PY'
+import json, os, sys, tempfile
+cfg, path = sys.argv[1], sys.argv[2]
+try:
+    data = json.load(open(cfg))
+except FileNotFoundError:
+    data = {}
+proj = data.setdefault("projects", {}).setdefault(path, {})
+if proj.get("hasTrustDialogAccepted"):
+    sys.exit(0)
+proj["hasTrustDialogAccepted"] = True
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg), prefix=".claude.json.")
+with os.fdopen(fd, "w") as f:
+    json.dump(data, f, indent=2)
+os.chmod(tmp, os.stat(cfg).st_mode & 0o777 if os.path.exists(cfg) else 0o600)
+os.replace(tmp, cfg)
+print("trusted")
+PY
+}
+
+# Newest conversation id for DIR, from Claude's history files; empty if none.
+latest_session_id() {
+    local d="$HOME/.claude/projects/$(printf %s "$1" | sed 's/[^A-Za-z0-9]/-/g')" f
+    for f in $(ls -t "$d"/*.jsonl 2>/dev/null); do
+        f=${f##*/}; f=${f%.jsonl}
+        [[ "$f" =~ ^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$ ]] && { echo "$f"; return; }
+    done
+}
+
+# How SESSION_ID appears in `claude agents --json [--all]`: "background <id>",
+# "interactive", or empty when it is not listed.
+session_state() {
+    claude agents --json ${2:+"$2"} 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit()
+for s in data:
+    if isinstance(s, dict) and s.get("sessionId") == sys.argv[1]:
+        k = s.get("kind", "")
+        print(("background " + (s.get("id") or "")).strip() if k == "background" else k)
+        break
+' "$1"
+}
+
+# Continue the folder's latest conversation in the background, or start an
+# empty session when there is none. If the latest one is open (in a
+# terminal or the Claude app), start an empty session beside it instead.
 start_host() {
-    local dir="$1" name out
+    local dir="$1" name out rc what
     name=$(basename "$dir")
+
+    out=$(trust_folder "$dir" 2>&1) || {
+        log "host $dir: could not trust: $out"
+        notify "Claude session failed" "$name: could not mark the folder as trusted (log: $LOG)"
+        return
+    }
+    [[ "$out" == trusted ]] && log "host $dir: marked as trusted"
+
     # remoteControlAtStartup makes the session show in the Claude app even
     # when the user settings do not turn Remote Control on by default.
-    out=$(cd "$dir" && claude --bg -n "$name" \
-        --settings '{"remoteControlAtStartup": true}' 2>&1)
-    local rc=$?
-    log "host $dir rc=$rc: $out"
+    local -a args=(--bg -n "$name" --settings '{"remoteControlAtStartup": true}')
+    what="new session"
+    local latest state
+    latest=$(latest_session_id "$dir")
+    if [[ -n "$latest" ]]; then
+        state=$(session_state "$latest")
+        case "$state" in
+            background\ *)
+                log "host $dir: $latest already running as ${state#background }"
+                notify "Claude session already running" "$name: open it in the Claude app (Code)."
+                return ;;
+            interactive*)
+                what="new session (latest conversation is open elsewhere)" ;;
+            *)
+                # A former background session keeps its saved options; any
+                # flag would make Claude start a copy, so resume it bare.
+                if [[ "$(session_state "$latest" --all)" == background* ]]; then
+                    args=(--bg)
+                fi
+                args+=(--resume "$latest")
+                what="continued ${latest:0:8}" ;;
+        esac
+    fi
+
+    out=$(cd "$dir" && claude "${args[@]}" </dev/null 2>&1)
+    rc=$?
+    log "host $dir rc=$rc ($what): $out"
     if [[ $rc -eq 0 ]]; then
-        notify "Claude session started" "$name: open it in the Claude app (Code)."
+        notify "Claude session started" "$name, $what: open it in the Claude app (Code)."
     else
         notify "Claude session failed" "$name: $(tail -n 1 <<<"$out") (log: $LOG)"
     fi
@@ -66,10 +156,13 @@ start_sandbox() {
         notify "Claude sandbox session failed" "Docker Desktop is not running."
         return
     fi
-    out=$(sbx bg --new -C "$dir" </dev/null 2>&1)
+    # sbx bg continues the latest conversation, or starts an empty session.
+    out=$(sbx bg -C "$dir" </dev/null 2>&1)
     local rc=$?
     log "sandbox $dir rc=$rc: $out"
-    if [[ $rc -eq 0 ]]; then
+    if [[ $rc -eq 0 && "$out" == *"already running"* ]]; then
+        notify "Claude sandbox session already running" "SBX: $name: open it in the Claude app (Code)."
+    elif [[ $rc -eq 0 ]]; then
         notify "Claude sandbox session started" "SBX: $name: open it in the Claude app (Code)."
     else
         notify "Claude sandbox session failed" "$name: $(tail -n 1 <<<"$out") (log: $LOG)"

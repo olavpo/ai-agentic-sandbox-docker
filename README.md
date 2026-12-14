@@ -238,14 +238,19 @@ Note the following:
 
 ### Start a session from Finder
 
-Two Finder Quick Actions start a new, empty background session in the
-selected folder, with Remote Control on, so it appears in the Code section
-of the Claude app:
+Two Finder Quick Actions start a background session in the selected
+folder, with Remote Control on, so it appears in the Code section of the
+Claude app:
 
 | Quick Action | Runs |
 |---|---|
 | Claude Session Here | `claude --bg` on the host, under the host's Claude settings and sandbox |
-| Claude Sandbox Session Here | `sbx bg --new` in the folder's Docker sandbox |
+| Claude Sandbox Session Here | `sbx bg` in the folder's Docker sandbox |
+
+Both continue the folder's latest conversation. They start an empty session
+when there is no earlier conversation, or when the latest one is open in a
+terminal or the Claude app. If the latest one already runs in the
+background, they start nothing.
 
 Install them once:
 
@@ -255,15 +260,15 @@ finder/install.sh
 
 The script writes both workflows to `~/Library/Services` and links
 `finder/claude-here` into `~/.local/bin`. Right-click a folder, then choose
-Quick Actions (or Services) and the action. A notification says whether the
-session started; details go to `~/Library/Logs/claude-here.log`. The
-sandbox action starts Docker Desktop first if it is not running.
+Quick Actions (or Services) and the action. A notification says what
+happened; details go to `~/Library/Logs/claude-here.log`. The sandbox
+action starts Docker Desktop first if it is not running.
 
 Note the following:
 
-- A host session needs a trusted folder. Claude cannot show the trust
-  prompt in the background, so in a new folder run `claude` there once and
-  accept the prompt.
+- The host action marks the folder as trusted in `~/.claude.json`, as
+  accepting the trust prompt would. A background session cannot show the
+  prompt, so choosing the action on a folder is the decision to trust it.
 - If a Quick Action is missing from the menu, turn it on in System
   Settings > Keyboard > Keyboard Shortcuts > Services > Files and Folders.
 - `finder/install.sh --uninstall` removes both.

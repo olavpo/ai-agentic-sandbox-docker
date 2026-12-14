@@ -2,7 +2,7 @@
 # Install two Finder Quick Actions (Services) that start a background Claude
 # Code session in the selected folder:
 #   "Claude Session Here"          host session (claude --bg)
-#   "Claude Sandbox Session Here"  Docker sandbox session (sbx bg --new)
+#   "Claude Sandbox Session Here"  Docker sandbox session (sbx bg)
 # Also links claude-here into ~/.local/bin.
 #
 #   finder/install.sh             install
