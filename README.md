@@ -287,7 +287,7 @@ Management stays in `agent-sandbox` (`build`, `stop`, `remove`,
 
 ## Choosing an agent
 
-Every sandbox installs Claude Code and Mistral Vibe at first start and mounts both config volumes, so either agent can run in any sandbox. `--agent NAME` picks which one `sbx` launches. `--agent copilot` or `all` also installs GitHub Copilot and mounts its volume.
+Every sandbox installs Claude Code at first start and mounts the Claude and vibe config volumes. `--agent NAME` picks which agent `sbx` launches; `sbx --agent vibe` installs Mistral Vibe the first time it runs in a sandbox that does not have it. `--agent copilot` or `all` also installs GitHub Copilot and mounts its volume.
 
 | Agent | Install | Config volume | Instructions file | Skills folder |
 |---|---|---|---|---|

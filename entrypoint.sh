@@ -299,8 +299,10 @@ write_brief "$vibe_md"
 rm -f "$brief"
 
 # --- Install the agents on first run ---
-# Every sandbox gets Claude Code and Mistral Vibe; agent-sandbox.sh mounts
-# both config volumes. AGENT_CHOICE copilot or all adds GitHub Copilot.
+# Every sandbox gets Claude Code. AGENT_CHOICE vibe or all adds Mistral Vibe,
+# copilot or all adds GitHub Copilot. agent-sandbox.sh mounts the Claude and
+# vibe config volumes in every sandbox, so sbx --agent vibe can install vibe
+# later in a sandbox created without it.
 AGENT_CHOICE="${AGENT_CHOICE:-claude}"
 
 if ! command -v claude &>/dev/null; then
@@ -314,11 +316,15 @@ if ! command -v claude &>/dev/null; then
     fi
 fi
 
-if ! command -v vibe &>/dev/null && command -v uv &>/dev/null; then
-    echo "[entrypoint] Installing Mistral Vibe..."
-    uv tool install mistral-vibe \
-        || echo "[entrypoint] WARNING: Mistral Vibe install failed."
-fi
+case "$AGENT_CHOICE" in
+    vibe|all)
+        if ! command -v vibe &>/dev/null && command -v uv &>/dev/null; then
+            echo "[entrypoint] Installing Mistral Vibe..."
+            uv tool install mistral-vibe \
+                || echo "[entrypoint] WARNING: Mistral Vibe install failed."
+        fi
+        ;;
+esac
 
 case "$AGENT_CHOICE" in
     copilot|all)

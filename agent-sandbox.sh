@@ -44,8 +44,9 @@ Options for `start`:
                          An existing container is resumed only if it mounts the
                          same project directory.
   --agent NAME           claude (default), vibe, copilot, or all. Every sandbox
-                         installs Claude and vibe and mounts both config
-                         volumes; copilot or all adds Copilot.
+                         installs Claude and mounts the Claude and vibe config
+                         volumes; vibe or all adds vibe, copilot or all adds
+                         Copilot.
   -e, --env KEY=VAL      Pass extra environment variable (repeatable)
   --network NAME         Attach to an *additional* Docker network (repeatable).
                          The sandbox is already on `dev-net` by default; use this
@@ -632,8 +633,10 @@ cmd_start() {
     echo "Starting sandbox '$container_name'..."
     echo "  Project: $project_dir (mounted at the same path in the container)"
     case "$agent_choice" in
-        copilot|all) echo "  Agents: claude, vibe, copilot" ;;
-        *)           echo "  Agents: claude, vibe" ;;
+        all)     echo "  Agents: claude, vibe, copilot" ;;
+        vibe)    echo "  Agents: claude, vibe" ;;
+        copilot) echo "  Agents: claude, copilot" ;;
+        *)       echo "  Agents: claude" ;;
     esac
     $mount_config && echo "  Agent configs: named volumes (isolated)"
     if $host_network; then
@@ -693,12 +696,14 @@ cmd_start() {
     # Wait for the firewall before anything attaches.
     wait_for_firewall "$container_name"
 
-    # Wait for the agents to be installed. The entrypoint installs Claude and
-    # vibe in every sandbox, plus Copilot for --agent copilot|all; we wait for
-    # their binaries on PATH.
-    local check_bins="claude vibe"
+    # Wait for the agents to be installed. The entrypoint installs Claude in
+    # every sandbox, vibe for --agent vibe|all and Copilot for
+    # --agent copilot|all; we wait for their binaries on PATH.
+    local check_bins="claude"
     case "$agent_choice" in
-        copilot|all) check_bins="$check_bins copilot" ;;
+        vibe)    check_bins="$check_bins vibe" ;;
+        copilot) check_bins="$check_bins copilot" ;;
+        all)     check_bins="$check_bins vibe copilot" ;;
     esac
     # One `command -v` per binary: given several names, `command -v`
     # succeeds when any one of them is found.

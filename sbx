@@ -47,7 +47,8 @@ Usage: sbx [new|shell|list] [--agent NAME]
 
 Options:
   --agent NAME       claude (default), vibe, or copilot. Every sandbox has
-                     claude and vibe; both run without approval prompts.
+                     claude; --agent vibe installs vibe in it the first time.
+                     Both run without approval prompts.
 
 Sandboxes are named after the project directory (~/Repos/my-app →
 sbx-my-app). When the last interactive session exits, the sandbox is
@@ -317,6 +318,16 @@ ensure_sandbox() {
     # Block until egress is actually filtered. No-op once the marker exists,
     # so the already-running and just-created paths cost nothing.
     wait_for_firewall "$CONTAINER" >&2
+
+    # Sandboxes get vibe only when asked for, so install it on first use.
+    if [[ "$agent" == "vibe" ]] &&
+        ! docker exec "$CONTAINER" bash -lc 'command -v vibe' &>/dev/null; then
+        echo "Installing Mistral Vibe in '$CONTAINER'..." >&2
+        docker exec "$CONTAINER" bash -lc 'uv tool install mistral-vibe' >&2 || {
+            echo "Error: could not install vibe in '$CONTAINER'." >&2
+            exit 1
+        }
+    fi
 
     # Workdir: the full-path mount (PROJECT_DIR), or the legacy /<basename>
     # mount for containers created before PROJECT_DIR existed.
