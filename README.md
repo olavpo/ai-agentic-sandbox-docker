@@ -269,6 +269,13 @@ Note the following:
 - The host action marks the folder as trusted in `~/.claude.json`, as
   accepting the trust prompt would. A background session cannot show the
   prompt, so choosing the action on a folder is the decision to trust it.
+- A host session fails in Desktop, Documents and Downloads unless the
+  Claude background daemon may read that folder. macOS checks the
+  permission of the app that started the daemon; when the Claude app
+  started it, give Claude access in System Settings > Privacy & Security >
+  Files and Folders. The sandbox action is not affected.
+- The first sandbox action in a folder creates its sandbox, which takes a
+  few minutes. The notification comes when the session has started.
 - If a Quick Action is missing from the menu, turn it on in System
   Settings > Keyboard > Keyboard Shortcuts > Services > Files and Folders.
 - `finder/install.sh --uninstall` removes both.

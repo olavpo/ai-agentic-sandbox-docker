@@ -141,11 +141,45 @@ start_host() {
     out=$(cd "$dir" && claude "${args[@]}" </dev/null 2>&1)
     rc=$?
     log "host $dir rc=$rc ($what): $out"
-    if [[ $rc -eq 0 ]]; then
-        notify "Claude session started" "$name, $what: open it in the Claude app (Code)."
-    else
+    if [[ $rc -ne 0 ]]; then
         notify "Claude session failed" "$name: $(tail -n 1 <<<"$out") (log: $LOG)"
+        return
     fi
+
+    # claude --bg returns before the session starts, and the session can
+    # still crash on start-up (for example when macOS denies access to the
+    # folder). Wait for it to settle before reporting.
+    local id reason
+    id=$(grep -oE 'backgrounded · [0-9a-f]{8}' <<<"$out" | tail -c 9)
+    if [[ -n "$id" ]] && ! wait_until_running "$id"; then
+        reason=$(grep -F "settled $id" "$HOME/.claude/daemon.log" 2>/dev/null | tail -n 1 |
+            sed -E 's/.*\(crashed\): //; s/ · start-up output:.*//')
+        log "host $dir: session $id failed: ${reason:-unknown, see ~/.claude/daemon.log}"
+        notify "Claude session failed" "$name: ${reason:-the session ended at start-up} (log: $LOG)"
+        return
+    fi
+    notify "Claude session started" "$name, $what: open it in the Claude app (Code)."
+}
+
+# Wait up to 10 s for background session ID to start. Fails if it ends
+# (failed, crashed, stopped) first.
+wait_until_running() {
+    local state
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        sleep 1
+        state=$(claude agents --json --all 2>/dev/null | python3 -c '
+import json, sys
+for s in json.load(sys.stdin):
+    if s.get("id") == sys.argv[1]:
+        print(s.get("state") or s.get("status") or "")
+' "$1" 2>/dev/null)
+        case "$state" in
+            failed|crashed|stopped|done) return 1 ;;
+            ""|starting) ;;
+            *) return 0 ;;
+        esac
+    done
+    return 0
 }
 
 start_sandbox() {
