@@ -1,0 +1,90 @@
+#!/bin/bash
+# claude-here: start a background Claude Code session in a folder, with
+# Remote Control on, so it appears in the Code section of the Claude app.
+# Finder Quick Actions call this (see finder/install.sh), but it works from
+# a terminal too.
+#
+#   claude-here [--sandbox] DIR...
+#
+# Without --sandbox the session runs on the host (claude --bg), under the
+# host's own Claude settings and sandbox. With --sandbox it runs in the
+# project's Docker sandbox (sbx bg --new). A file argument means its folder.
+# Every run starts a new, empty session; prompt it from the Claude app.
+
+set -uo pipefail
+
+# Quick Actions run with a minimal PATH and no terminal.
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.docker/bin:$PATH"
+
+LOG="$HOME/Library/Logs/claude-here.log"
+mkdir -p "$(dirname "$LOG")"
+
+notify() {
+    # $1 title, $2 message. Passed as arguments, so quotes in paths are safe.
+    osascript - "$1" "$2" >/dev/null 2>&1 <<'APPLESCRIPT'
+on run argv
+    display notification (item 2 of argv) with title (item 1 of argv)
+end run
+APPLESCRIPT
+}
+
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG"; }
+
+# Start Docker Desktop if it is not running, and wait for it (up to 2 min).
+ensure_docker() {
+    docker info >/dev/null 2>&1 && return 0
+    notify "Claude sandbox session" "Starting Docker Desktop..."
+    open -ga Docker 2>/dev/null || return 1
+    for _ in $(seq 1 60); do
+        sleep 2
+        docker info >/dev/null 2>&1 && return 0
+    done
+    return 1
+}
+
+start_host() {
+    local dir="$1" name out
+    name=$(basename "$dir")
+    # remoteControlAtStartup makes the session show in the Claude app even
+    # when the user settings do not turn Remote Control on by default.
+    out=$(cd "$dir" && claude --bg -n "$name" \
+        --settings '{"remoteControlAtStartup": true}' 2>&1)
+    local rc=$?
+    log "host $dir rc=$rc: $out"
+    if [[ $rc -eq 0 ]]; then
+        notify "Claude session started" "$name: open it in the Claude app (Code)."
+    else
+        notify "Claude session failed" "$name: $(tail -n 1 <<<"$out") (log: $LOG)"
+    fi
+}
+
+start_sandbox() {
+    local dir="$1" name out
+    name=$(basename "$dir")
+    if ! ensure_docker; then
+        log "sandbox $dir: Docker is not running"
+        notify "Claude sandbox session failed" "Docker Desktop is not running."
+        return
+    fi
+    out=$(sbx bg --new -C "$dir" </dev/null 2>&1)
+    local rc=$?
+    log "sandbox $dir rc=$rc: $out"
+    if [[ $rc -eq 0 ]]; then
+        notify "Claude sandbox session started" "SBX: $name: open it in the Claude app (Code)."
+    else
+        notify "Claude sandbox session failed" "$name: $(tail -n 1 <<<"$out") (log: $LOG)"
+    fi
+}
+
+mode=host
+if [[ "${1:-}" == "--sandbox" ]]; then mode=sandbox; shift; fi
+if [[ $# -eq 0 ]]; then
+    echo "Usage: claude-here [--sandbox] DIR..." >&2
+    exit 1
+fi
+
+for target in "$@"; do
+    [[ -d "$target" ]] || target=$(dirname "$target")
+    target=$(cd "$target" && pwd -P) || continue
+    "start_$mode" "$target"
+done

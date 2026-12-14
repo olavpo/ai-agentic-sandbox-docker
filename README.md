@@ -236,6 +236,38 @@ Note the following:
   approved and expire after five minutes. Have the brief name where the
   result goes (a branch or a file) instead of asking for a reply.
 
+### Start a session from Finder
+
+Two Finder Quick Actions start a new, empty background session in the
+selected folder, with Remote Control on, so it appears in the Code section
+of the Claude app:
+
+| Quick Action | Runs |
+|---|---|
+| Claude Session Here | `claude --bg` on the host, under the host's Claude settings and sandbox |
+| Claude Sandbox Session Here | `sbx bg --new` in the folder's Docker sandbox |
+
+Install them once:
+
+```bash
+finder/install.sh
+```
+
+The script writes both workflows to `~/Library/Services` and links
+`finder/claude-here` into `~/.local/bin`. Right-click a folder, then choose
+Quick Actions (or Services) and the action. A notification says whether the
+session started; details go to `~/Library/Logs/claude-here.log`. The
+sandbox action starts Docker Desktop first if it is not running.
+
+Note the following:
+
+- A host session needs a trusted folder. Claude cannot show the trust
+  prompt in the background, so in a new folder run `claude` there once and
+  accept the prompt.
+- If a Quick Action is missing from the menu, turn it on in System
+  Settings > Keyboard > Keyboard Shortcuts > Services > Files and Folders.
+- `finder/install.sh --uninstall` removes both.
+
 Management stays in `agent-sandbox` (`build`, `stop`, `remove`,
 `sync-skills`, `reset-config`). To create a sandbox with non-default options
 (extra networks, ports), use `agent-sandbox start -n <name>` with the name
