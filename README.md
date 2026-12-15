@@ -276,7 +276,9 @@ Note the following:
   Files and Folders. The sandbox action is not affected.
 - The first sandbox action in a folder creates its sandbox, which takes a
   few minutes. The notification comes when the session has started.
-- If a Quick Action is missing from the menu, turn it on in System
+- The script turns both actions on in the Services settings, because
+  macOS has hidden them after a restart. If one is still missing, run
+  `finder/install.sh` again and relaunch Finder, or turn it on in System
   Settings > Keyboard > Keyboard Shortcuts > Services > Files and Folders.
 - `finder/install.sh --uninstall` removes both.
 

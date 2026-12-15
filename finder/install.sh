@@ -20,7 +20,12 @@ NAMES=("Claude Session Here" "Claude Sandbox Session Here")
 ARGS=("" "--sandbox ")
 
 if [[ "${1:-}" == "--uninstall" ]]; then
-    for n in "${NAMES[@]}"; do rm -rf "$SERVICES_DIR/$n.workflow"; done
+    for n in "${NAMES[@]}"; do
+        rm -rf "$SERVICES_DIR/$n.workflow"
+        /usr/libexec/PlistBuddy -c \
+            "Delete :NSServicesStatus:(null) - $n - runWorkflowAsService" \
+            "$HOME/Library/Preferences/pbs.plist" >/dev/null 2>&1 || true
+    done
     [[ -L "$BIN_DIR/claude-here" ]] && rm "$BIN_DIR/claude-here"
     /System/Library/CoreServices/pbs -update >/dev/null 2>&1 || true
     echo "Removed the Quick Actions and the claude-here link."
@@ -235,6 +240,17 @@ EOF
 for i in "${!NAMES[@]}"; do
     write_workflow "${NAMES[$i]}" "${ARGS[$i]}"
 done
+
+# Turn both actions on in the context menu, Quick Actions and Services menu.
+# Without an entry macOS decides itself, and it has hidden them after a
+# restart. Skipped when SERVICES_DIR is overridden (tests).
+if [[ "$SERVICES_DIR" == "$HOME/Library/Services" ]]; then
+    for n in "${NAMES[@]}"; do
+        defaults write pbs NSServicesStatus -dict-add \
+            "\"(null) - $n - runWorkflowAsService\"" \
+            '{presentation_modes = {ContextMenu = 1; FinderPreview = 1; ServicesMenu = 1; TouchBar = 0;};}'
+    done
+fi
 
 # Refresh the Services menu so the new items show without logging out.
 /System/Library/CoreServices/pbs -update >/dev/null 2>&1 || true
