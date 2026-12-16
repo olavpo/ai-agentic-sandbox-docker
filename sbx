@@ -21,7 +21,7 @@ PROJECT_LABEL="agentic-sandbox-project"
 usage() {
     cat <<'USAGE'
 Usage: sbx [new|shell|list] [--agent NAME]
-       sbx bg [-n NAME] [-C DIR] [--new] [BRIEF]
+       sbx bg [-n NAME] [-C DIR] [--new | --resume ID] [BRIEF]
        sbx stop [-C DIR]
 
   sbx                Create-or-resume the sandbox for the current directory
@@ -41,6 +41,9 @@ Usage: sbx [new|shell|list] [--agent NAME]
                      when there is none. Asks first if the conversation is
                      open in an interactive session. --new always starts
                      an empty session.
+  sbx bg --resume ID Resume conversation ID (a full session id) in the
+                     background instead of the latest one. Refuses if it
+                     is open in an interactive session.
   sbx stop           End the sandbox's background sessions (claude stop),
                      then stop the sandbox. Refuses while an interactive
                      session is attached. -C uses DIR.
@@ -459,7 +462,7 @@ ask_open_session() {
 # resumes the project's latest conversation, or starts an empty session
 # (prompted later through Remote Control) when there is none or fresh=1.
 cmd_bg() {
-    local project_dir="$1" name="$2" brief="$3" fresh="${4:-0}"
+    local project_dir="$1" name="$2" brief="$3" fresh="${4:-0}" resume_id="${5:-}"
     if [[ "$brief" == "-" ]]; then
         brief=$(cat)
         if [[ -z "${brief//[[:space:]]/}" ]]; then
@@ -494,7 +497,11 @@ cmd_bg() {
         claude_args+=("$brief")
     elif [[ "$fresh" != "1" ]]; then
         local latest
-        latest=$(latest_session_id "$CONTAINER")
+        if [[ -n "$resume_id" ]]; then
+            latest="$resume_id"
+        else
+            latest=$(latest_session_id "$CONTAINER")
+        fi
         if [[ -z "$latest" ]]; then
             echo "No earlier conversation in this project: starting an empty session." >&2
         else
@@ -507,6 +514,10 @@ cmd_bg() {
                     return 0
                     ;;
                 interactive*)
+                    if [[ -n "$resume_id" ]]; then
+                        echo "Error: conversation ${latest:0:8} is open in an interactive session; resume it there." >&2
+                        exit 1
+                    fi
                     case "$(ask_open_session "${latest:0:8}")" in
                         new)  ;;   # claude_args already start an empty session
                         copy) claude_args+=(--resume "$latest") ;;
@@ -643,12 +654,13 @@ main() {
                 ;;
             bg)
                 shift
-                local name="" dir="" fresh=0
+                local name="" dir="" fresh=0 resume_id=""
                 while [[ $# -gt 0 ]]; do
                     case "$1" in
                         -n|--name) name="${2:?--name requires a value}"; shift 2 ;;
                         -C|--dir)  dir="${2:?--dir requires a value}"; shift 2 ;;
                         --new)     fresh=1; shift ;;
+                        --resume)  resume_id="${2:?--resume requires a session id}"; shift 2 ;;
                         --) shift; break ;;
                         -) break ;;
                         -*) echo "Unknown option for bg: $1" >&2; exit 1 ;;
@@ -666,7 +678,11 @@ main() {
                 local project_dir
                 project_dir=$(cd "${dir:-.}" && pwd -P) \
                     || { echo "Error: cannot resolve ${dir:-current directory}" >&2; exit 1; }
-                cmd_bg "$project_dir" "$name" "${1:-}" "$fresh"
+                if [[ -n "$resume_id" && ( $# -gt 0 || "$fresh" == "1" ) ]]; then
+                    echo "Error: --resume takes no brief and no --new" >&2
+                    exit 1
+                fi
+                cmd_bg "$project_dir" "$name" "${1:-}" "$fresh" "$resume_id"
                 exit 0
                 ;;
             --agent) agent="${2:?--agent requires a value}"; shift 2 ;;

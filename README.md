@@ -71,6 +71,8 @@ Commands:
   shell [container]         Open an interactive shell in a running sandbox
   stop [container]          Stop a running sandbox (preserves container)
   remove <container>        Remove a sandbox container (preserves volumes)
+  recreate <container>      Remove a sandbox and create it again with the
+                            options it was created with (preserves volumes)
   sudo <container> [on|off] Grant/revoke the agent's sudo until the next restart
   list                      List all sandboxes
   build                     Build (or rebuild) the sandbox image, dropping the
@@ -200,6 +202,7 @@ background, so you can carry on from the Claude app:
 ```bash
 sbx bg          # resume the latest conversation, or start an empty session
 sbx bg --new    # always start an empty session
+sbx bg --resume <session-id>   # resume that conversation instead of the latest
 ```
 
 What happens depends on the latest conversation:

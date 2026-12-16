@@ -24,6 +24,8 @@ Commands:
                          running one)
   stop  [container]      Stop a running sandbox (default: the only running one)
   remove <container>     Remove a sandbox container (volumes preserved)
+  recreate <container>   Remove a sandbox and create it again for the same
+                         project with the options it was created with
   sudo <container> [on|off]
                          Grant or revoke the agent's general sudo in a running
                          sandbox until its next restart. No argument: show the
@@ -630,6 +632,26 @@ cmd_start() {
         | cut -c1-63 | LC_ALL=C sed -E 's/-+$//')
     [[ -z "$sandbox_hostname" ]] && sandbox_hostname="sandbox"
 
+    # Record the options this sandbox was created with, so `recreate` can
+    # build it again the same way. The sudo mode is recorded as it took
+    # effect, including a default from SANDBOX_ALLOW_SUDO.
+    local -a opts=(--agent "$agent_choice")
+    opts+=("${extra_envs[@]+"${extra_envs[@]}"}")
+    local net
+    for net in "${extra_networks[@]+"${extra_networks[@]}"}"; do
+        opts+=(--network "$net")
+    done
+    $use_devnet || opts+=(--no-dev-net)
+    opts+=("${extra_ports[@]+"${extra_ports[@]}"}")
+    $host_network && opts+=(--host-network)
+    $mount_config || opts+=(--no-config)
+    $use_dhis2_broker || opts+=(--no-dhis2-broker)
+    $use_adb || opts+=(--no-adb)
+    $protect_git_meta || opts+=(--writable-git-meta)
+    [[ "$allow_sudo" == "1" ]] && opts+=(--allow-sudo)
+    local start_opts
+    start_opts=$(printf '%q ' "${opts[@]}")
+
     echo "Starting sandbox '$container_name'..."
     echo "  Project: $project_dir (mounted at the same path in the container)"
     case "$agent_choice" in
@@ -672,6 +694,7 @@ cmd_start() {
         --label "agentic-sandbox=true" \
         --label "agentic-sandbox-agent=$agent_choice" \
         --label "agentic-sandbox-project=$project_dir" \
+        --label "agentic-sandbox-start-opts=$start_opts" \
         "${net_args[@]+"${net_args[@]}"}" \
         "${cap_args[@]+"${cap_args[@]}"}" \
         "${port_args[@]+"${port_args[@]}"}" \
@@ -827,6 +850,42 @@ cmd_remove() {
     echo "Removing '$container_name'..."
     docker rm -f "$container_name" &>/dev/null
     echo "Done. (Named volumes preserved — use 'reset-config' to wipe them.)"
+}
+
+# Remove a sandbox and create it again for the same project, with the
+# options it was created with (the agentic-sandbox-start-opts label). A
+# sandbox created before that label existed gets its agent back and the
+# defaults for everything else. Volumes are kept, as with `remove`.
+cmd_recreate() {
+    local container_name="${1:-}"
+    if [[ -z "$container_name" ]]; then
+        echo "Error: container name required"
+        echo "Usage: agent-sandbox recreate <container-name>"
+        exit 1
+    fi
+    if ! docker ps -a --format '{{.Names}}' | grep -Fqx "$container_name"; then
+        echo "Error: container '$container_name' does not exist"
+        exit 1
+    fi
+    local project_dir recorded agent
+    project_dir=$(docker inspect --format '{{index .Config.Labels "agentic-sandbox-project"}}' "$container_name")
+    recorded=$(docker inspect --format '{{index .Config.Labels "agentic-sandbox-start-opts"}}' "$container_name")
+    agent=$(docker inspect --format '{{index .Config.Labels "agentic-sandbox-agent"}}' "$container_name")
+    if [[ -z "$project_dir" || ! -d "$project_dir" ]]; then
+        echo "Error: the project directory of '$container_name' is unknown or gone: ${project_dir:-(no label)}" >&2
+        exit 1
+    fi
+    local -a opts=()
+    if [[ -n "$recorded" ]]; then
+        # Written by cmd_start with printf %q on the host; the agent inside
+        # the container cannot change a container's labels.
+        eval "opts=($recorded)"
+    else
+        echo "Note: '$container_name' predates recorded options: recreating it with the defaults (agent: ${agent:-claude})."
+        [[ -n "$agent" ]] && opts=(--agent "$agent")
+    fi
+    cmd_remove "$container_name"
+    cmd_start "$project_dir" -n "$container_name" "${opts[@]+"${opts[@]}"}"
 }
 
 # Flip the agent's general sudo in a RUNNING sandbox, from the host. The change
@@ -1274,6 +1333,7 @@ main() {
         shell)       shift; cmd_shell "$@" ;;
         stop)        shift; cmd_stop "$@" ;;
         remove|rm)   shift; cmd_remove "$@" ;;
+        recreate)    shift; cmd_recreate "$@" ;;
         sudo)        shift; cmd_sudo "$@" ;;
         reset-config) shift; cmd_reset_config "$@" ;;
         export-sessions) shift; cmd_export_sessions "$@" ;;

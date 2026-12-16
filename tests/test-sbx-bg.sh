@@ -85,6 +85,12 @@ out=$("$SBX" bg --bogus x 2>&1); rc=$?
 assert_eq "bg with unknown option fails" "1" "$rc"
 out=$("$SBX" bg -C /nonexistent/dir x 2>&1); rc=$?
 assert_eq "bg with missing dir fails" "1" "$rc"
+out=$("$SBX" bg --resume 2>&1); rc=$?
+assert_eq "bg --resume without id fails" "1" "$rc"
+out=$("$SBX" bg --resume abc "a brief" 2>&1); rc=$?
+assert_eq "bg --resume with a brief fails" "1" "$rc"
+out=$("$SBX" bg --new --resume abc 2>&1); rc=$?
+assert_eq "bg --resume with --new fails" "1" "$rc"
 
 out=$("$SBX" stop --bogus 2>&1); rc=$?
 assert_eq "stop with unknown argument fails" "1" "$rc"
