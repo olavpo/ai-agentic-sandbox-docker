@@ -75,6 +75,12 @@ ps_attached="$ps_idle
 assert_eq "daemon PTYs ignored"      "1" "$(printf '%s\n' "$ps_idle" | count_interactive_ptys)"
 assert_eq "attached person counted"  "2" "$(printf '%s\n' "$ps_attached" | count_interactive_ptys)"
 assert_eq "empty ps gives 0"         "0" "$(printf '' | count_interactive_ptys)"
+# A pty host whose daemon exited hangs off PID 1; its session is still not
+# a person attached.
+ps_orphan="$ps_idle
+ 5954     1 ?        claude bg-pty-host --bg-pty-host /tmp/z.sock
+ 5965  5954 pts/4    claude bg-spare --bg-spare /tmp/w.sock"
+assert_eq "orphaned pty host ignored" "1" "$(printf '%s\n' "$ps_orphan" | count_interactive_ptys)"
 
 # Argument checks run before any docker call.
 out=$("$SBX" bg "  " 2>&1); rc=$?

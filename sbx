@@ -251,8 +251,10 @@ print(sum(1 for s in data if active(s)))
 
 # Pure helper (tested): from `ps -eo pid=,ppid=,tty=,args=` on stdin, count
 # the distinct PTYs held by processes that do not descend from a
-# `claude daemon` process. The daemon keeps PTYs for background sessions
-# and spare slots; those are not people attached to the sandbox.
+# `claude daemon` or `claude bg-pty-host` process. The daemon keeps PTYs
+# for background sessions and spare slots through its pty hosts; those are
+# not people attached to the sandbox. A pty host outlives a daemon that
+# exits, and then hangs off PID 1, so the pty host alone must also count.
 count_interactive_ptys() {
     awk '
         { pid=$1; ppid[pid]=$2; tty[pid]=$3
@@ -262,7 +264,7 @@ count_interactive_ptys() {
                 if (tty[p] !~ /^pts\//) continue
                 q = p; daemon = 0
                 for (i = 0; i < 64 && q != "" && q != 0; i++) {
-                    if (args[q] ~ /claude daemon/) { daemon = 1; break }
+                    if (args[q] ~ /claude (daemon|bg-pty-host)/) { daemon = 1; break }
                     q = ppid[q]
                 }
                 if (!daemon) seen[tty[p]] = 1
