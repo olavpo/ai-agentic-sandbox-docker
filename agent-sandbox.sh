@@ -513,12 +513,16 @@ cmd_start() {
     # agent-* instances and curated seeds) plus the URL into the sandbox. The
     # in-container firewall reads DHIS2_BROKER_URL and opens egress to that
     # single host:port.
+    # DHIS2_BASE is exported in ~/.zprofile, which only login shells read.
+    # Finder Quick Actions, `sbx bg` run from a Claude session and other
+    # non-login callers don't have it, so fall back to the default location.
+    local dhis2_base="${DHIS2_BASE:-$HOME/dhis2}"
     local dhis2_broker_active=""
-    if $use_dhis2_broker && [[ -n "${DHIS2_BASE:-}" && -f "$DHIS2_BASE/_broker/tokens.json" ]]; then
+    if $use_dhis2_broker && [[ -f "$dhis2_base/_broker/tokens.json" ]]; then
         local broker_agent_token
         broker_agent_token=$(python3 -c \
             'import json,sys; print(json.load(open(sys.argv[1]))["agent"]["token"])' \
-            "$DHIS2_BASE/_broker/tokens.json" 2>/dev/null || true)
+            "$dhis2_base/_broker/tokens.json" 2>/dev/null || true)
         if [[ -n "$broker_agent_token" ]]; then
             local broker_url="${DHIS2_BROKER_URL:-http://host.docker.internal:${D2_BROKER_PORT:-9300}}"
             env_args+=(-e "DHIS2_BROKER_URL=$broker_url")
@@ -672,7 +676,11 @@ cmd_start() {
     else
         echo "  Sudo: strict (no general root for the agent; grant for one session with: agent-sandbox sudo $container_name on)"
     fi
-    [[ -n "$dhis2_broker_active" ]] && echo "  DHIS2 broker: $dhis2_broker_active (agent-scoped token)"
+    if [[ -n "$dhis2_broker_active" ]]; then
+        echo "  DHIS2 broker: $dhis2_broker_active (agent-scoped token)"
+    elif $use_dhis2_broker; then
+        echo "  DHIS2 broker: not wired up (no agent token in $dhis2_base/_broker/tokens.json)"
+    fi
     [[ -n "$adb_active" ]] && echo "  Android adb: $adb_active"
     echo "  Hostname: $sandbox_hostname"
     [[ -n "$lessons_active" ]] && echo "  Lessons: $lessons_active -> /mnt/lessons (read-write)"
