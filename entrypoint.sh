@@ -305,15 +305,44 @@ rm -f "$brief"
 # later in a sandbox created without it.
 AGENT_CHOICE="${AGENT_CHOICE:-claude}"
 
-if ! command -v claude &>/dev/null; then
+# The native installer downloads to ~/.claude/downloads, which is on the volume
+# all sandboxes share, under a file name that is the same in each of them. Two
+# sandboxes installing at the same time overwrite and delete each other's
+# download ("Text file busy", "Checksum verification failed"), so take turns.
+CLAUDE_BIN="$AGENT_HOME/.local/bin/claude"
+CLAUDE_INSTALL_LOCK="$AGENT_HOME/.claude/.install.lock"
+
+install_claude() {
     echo "[entrypoint] Installing Claude Code..."
-    if ! curl -fsSL https://claude.ai/install.sh | bash; then
-        # No sudo: NPM_CONFIG_PREFIX points at an agent-writable dir,
-        # so this works in strict-sudo sandboxes too.
-        echo "[entrypoint] Native installer failed, trying npm fallback..."
-        npm install -g @anthropic-ai/claude-code \
-            || echo "[entrypoint] WARNING: Claude Code install failed."
-    fi
+    mkdir -p "$AGENT_HOME/.claude"
+    (
+        if ! flock -n 9; then
+            echo "[entrypoint] Another sandbox is installing Claude Code; waiting for it..."
+            flock -w 600 9 || exit 1
+        fi
+        # 9>&-: a process the installer leaves behind must not keep the lock.
+        curl -fsSL https://claude.ai/install.sh | bash 9>&-
+    ) 9>"$CLAUDE_INSTALL_LOCK"
+    # Check for the binary, not the exit code: when curl fails, bash gets an
+    # empty script and reports success.
+    [[ -x "$CLAUDE_BIN" ]] && return 0
+
+    # No sudo: NPM_CONFIG_PREFIX points at an agent-writable dir,
+    # so this works in strict-sudo sandboxes too.
+    echo "[entrypoint] Native installer failed, trying npm fallback..."
+    npm install -g --no-progress @anthropic-ai/claude-code \
+        || echo "[entrypoint] WARNING: Claude Code install failed."
+}
+
+if ! command -v claude &>/dev/null; then
+    install_claude
+fi
+
+# sbx starts Claude by its native path. npm installs it elsewhere, so link it.
+# This runs on every boot, so a restart also repairs a sandbox without the link.
+if [[ ! -x "$CLAUDE_BIN" ]] && claude_path=$(command -v claude); then
+    mkdir -p "$(dirname "$CLAUDE_BIN")"
+    ln -sfn "$claude_path" "$CLAUDE_BIN"
 fi
 
 case "$AGENT_CHOICE" in

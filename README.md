@@ -296,7 +296,7 @@ Every sandbox installs Claude Code at first start and mounts the Claude and vibe
 
 | Agent | Install | Config volume | Instructions file | Skills folder |
 |---|---|---|---|---|
-| `claude` (default) | `curl https://claude.ai/install.sh \| bash`, npm fallback | `agentic-sandbox-claude` → `~/.claude` | `~/.claude/CLAUDE.md` | `~/.claude/skills` |
+| `claude` (default) | `curl https://claude.ai/install.sh \| bash`, one sandbox at a time; npm fallback, linked to `~/.local/bin/claude` | `agentic-sandbox-claude` → `~/.claude` | `~/.claude/CLAUDE.md` | `~/.claude/skills` |
 | `vibe` | `uv tool install mistral-vibe` | `agentic-sandbox-vibe` → `~/.vibe` | `~/.vibe/AGENTS.md` | `~/.vibe/skills` |
 | `copilot` | `npm install -g @github/copilot` | `agentic-sandbox-copilot` → `~/.copilot` | none | none |
 

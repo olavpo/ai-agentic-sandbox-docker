@@ -730,6 +730,8 @@ cmd_start() {
     # Wait for the agents to be installed. The entrypoint installs Claude in
     # every sandbox, vibe for --agent vibe|all and Copilot for
     # --agent copilot|all; we wait for their binaries on PATH.
+    # Claude must be at the path sbx starts it from: after an npm fallback, the
+    # entrypoint links it there as the last step.
     local check_bins="claude"
     case "$agent_choice" in
         vibe)    check_bins="$check_bins vibe" ;;
@@ -740,6 +742,7 @@ cmd_start() {
     # succeeds when any one of them is found.
     local check_cmd="" bin
     for bin in $check_bins; do
+        [[ "$bin" == "claude" ]] && bin="/home/agent/.local/bin/claude"
         check_cmd+="${check_cmd:+ && }command -v $bin"
     done
     echo -n "Installing agents ($check_bins)..."
